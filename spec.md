@@ -266,10 +266,17 @@ dates, so `@due < tomorrow` behaves as a date comparison.
 - One window per document. Open and save through standard file
   dialogs; recent documents in the usual place; a welcome document
   on first run.
-- **Continuous autosave.** There is no save button and no dirty
-  state; the file on disk is always the truth. External changes are
-  watched and always reload (the view never holds unsaved state to
-  prompt over), cursor and selection clamped.
+- **Continuous autosave.** Each edit to a named document saves
+  automatically. Autosave and Save As replace a file only after writing
+  a complete copy next to it. A failed save keeps the old file and shows
+  which path failed. The draft stays in the editor for Retry Save or Save
+  As. Retry Save protects external edits to the attached file and directs
+  the user to Save As when the file has changed. Opening another file or
+  closing the window requires confirmation
+  before discarding a failed draft. External changes reload with the cursor
+  and selection clamped while there is no failed save to resolve.
+  Saving through a symbolic link updates its target; documents with
+  multiple hard links require Save As to a different path.
 - Live formatting is presentation only. Highlighting, dimming, and
   folding change how text looks, never what it says. The default
   theme's rules: projects bold, notes italic, tags dimmed, `@done`

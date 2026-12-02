@@ -1,16 +1,18 @@
-//! Docket: a plain-text task editor. One window per document, the
-//! buffer is the file, autosave keeps disk always current, and an
-//! external change reloads the view because the view never holds
-//! unsaved state.
+//! Docket: a plain-text task editor. Each window autosaves its document
+//! and follows external edits while it has no failed save to resolve.
 
 mod completion;
 mod config;
 mod fold;
+mod save;
 mod sidebar;
 mod sidecar;
 mod styles;
 mod templates;
 mod welcome;
+
+#[cfg(test)]
+mod desktop_tests;
 
 use gdk::Key;
 use gtk4::gdk;
@@ -40,6 +42,11 @@ struct Doc {
     /// Set while the buffer is being filled programmatically, so the
     /// changed handler neither autosaves nor races the monitor.
     loading: RefCell<bool>,
+    /// Last contents read from or written to the attached file.
+    synced_text: RefCell<String>,
+    failed_save: RefCell<Option<PathBuf>>,
+    save_status: gtk4::Box,
+    save_error: gtk4::Label,
     monitor: RefCell<Option<gio::FileMonitor>>,
     folds: Rc<fold::FoldEngine>,
     renderer: fold::FoldGutterRenderer,
@@ -129,8 +136,32 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
     search_bar.set_search_mode(false);
     search_bar.set_hexpand(true);
 
+    let save_error = gtk4::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .hexpand(true)
+        .xalign(0.0)
+        .build();
+    save_error.add_css_class("error");
+    let retry_save = gtk4::Button::with_label("Retry Save");
+    let save_copy = gtk4::Button::with_label("Save As…");
+    save_copy.set_action_name(Some("app.save-as"));
+    let save_status = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(8)
+        .margin_bottom(8)
+        .visible(false)
+        .build();
+    save_status.append(&save_error);
+    save_status.append(&retry_save);
+    save_status.append(&save_copy);
+
     let editor_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     editor_box.append(&search_bar);
+    editor_box.append(&save_status);
     editor_box.append(&scrolled);
 
     // Sidebar on the left, editor on the right, in a pane.
@@ -180,6 +211,10 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
         view,
         path: RefCell::new(None),
         loading: RefCell::new(true),
+        synced_text: RefCell::new(String::new()),
+        failed_save: RefCell::new(None),
+        save_status,
+        save_error,
         monitor: RefCell::new(None),
         folds,
         renderer,
@@ -191,6 +226,31 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
     });
     DOC.with(|slot| *slot.borrow_mut() = Some(doc.clone()));
 
+    retry_save.connect_clicked(glib::clone!(
+        #[strong]
+        doc,
+        move |_| {
+            let target = doc.failed_save.borrow().clone();
+            if let Some(path) = target {
+                retry_save_to(&doc, &path);
+            }
+        }
+    ));
+    window.connect_close_request(glib::clone!(
+        #[strong]
+        doc,
+        move |_| {
+            if doc.failed_save.borrow().is_none() {
+                return glib::Propagation::Proceed;
+            }
+            let closing = doc.clone();
+            confirm_discard(&doc.window, move || {
+                clear_save_error(&closing);
+                closing.window.close();
+            });
+            glib::Propagation::Stop
+        }
+    ));
     wire_autosave(&doc);
     wire_folds(&doc);
     wire_editing(&doc);
@@ -1059,17 +1119,80 @@ fn replace_document(doc: &Rc<Doc>, new_text: String) {
 
 /// Write the buffer to the document's file. The changed handler
 /// skips this while `loading` is set (programmatic set_text must not
-/// double-write), so the whole-document edits above call it
-/// explicitly: the disk is the truth the moment an edit lands.
+/// double-write), so the whole-document edits above call it explicitly.
 fn autosave(doc: &Rc<Doc>) {
-    if let Some(path) = doc.path.borrow().as_ref() {
-        let text = doc
-            .buffer
-            .text(&doc.buffer.start_iter(), &doc.buffer.end_iter(), true);
-        *doc.loading.borrow_mut() = true;
-        let _ = std::fs::write(path, text.as_str());
-        *doc.loading.borrow_mut() = false;
+    if doc.failed_save.borrow().is_some() {
+        return;
     }
+    let target = doc.path.borrow().clone();
+    if let Some(path) = target {
+        save_to(doc, &path);
+    }
+}
+
+fn save_to(doc: &Rc<Doc>, path: &Path) {
+    let text = buffer_text(doc);
+    if let Err(error) = save::replace(path, text.as_bytes()) {
+        show_save_error(doc, path, &error.to_string());
+        return;
+    }
+    clear_save_error(doc);
+    if doc.path.borrow().as_deref() != Some(path) {
+        attach_file(doc, path, &text);
+    } else {
+        text.as_str().clone_into(&mut doc.synced_text.borrow_mut());
+    }
+}
+
+fn retry_save_to(doc: &Rc<Doc>, path: &Path) {
+    if doc.path.borrow().as_deref() == Some(path) {
+        match std::fs::read(path) {
+            Ok(on_disk)
+                if on_disk == doc.synced_text.borrow().as_bytes()
+                    || on_disk == buffer_text(doc).as_bytes() => {}
+            Ok(_) => {
+                show_save_error(
+                    doc,
+                    path,
+                    "The file changed on disk. Use Save As to keep your draft.",
+                );
+                return;
+            }
+            Err(error) => {
+                show_save_error(doc, path, &error.to_string());
+                return;
+            }
+        }
+    }
+    save_to(doc, path);
+}
+
+fn show_save_error(doc: &Doc, path: &Path, detail: &str) {
+    *doc.failed_save.borrow_mut() = Some(path.to_path_buf());
+    doc.save_error
+        .set_text(&format!("Could not save {}: {detail}", path.display()));
+    doc.save_status.set_visible(true);
+}
+
+fn clear_save_error(doc: &Doc) {
+    *doc.failed_save.borrow_mut() = None;
+    doc.save_status.set_visible(false);
+}
+
+fn confirm_discard(window: &ApplicationWindow, discard: impl FnOnce() + 'static) {
+    gtk4::AlertDialog::builder()
+        .message("Discard unsaved changes?")
+        .detail("Keep editing to retry the save or choose another location with Save As.")
+        .buttons(["Keep Editing", "Discard Draft"])
+        .default_button(0)
+        .cancel_button(0)
+        .modal(true)
+        .build()
+        .choose(Some(window), gio::Cancellable::NONE, move |response| {
+            if response == Ok(1) {
+                discard();
+            }
+        });
 }
 
 /// Move the selected block up/down. Branch moves carry whole
@@ -1123,8 +1246,7 @@ fn visible_selection(
 }
 
 /// Fill the buffer from a file, watch it, and remember it in
-/// recents. The file on disk wins; the buffer is just the view.
-/// Fold state restores from the sidecar keyed by the content hash.
+/// recents. Fold state restores from the sidecar keyed by content hash.
 fn load_file(doc: &Rc<Doc>, path: &Path) {
     let Ok(text) = std::fs::read_to_string(path) else {
         eprintln!("docket: cannot read {}", path.display());
@@ -1133,7 +1255,13 @@ fn load_file(doc: &Rc<Doc>, path: &Path) {
     *doc.loading.borrow_mut() = true;
     doc.buffer.set_text(&text);
     *doc.loading.borrow_mut() = false;
+    clear_save_error(doc);
+    attach_file(doc, path, &text);
+}
+
+fn attach_file(doc: &Rc<Doc>, path: &Path, text: &str) {
     *doc.path.borrow_mut() = Some(path.to_path_buf());
+    text.clone_into(&mut doc.synced_text.borrow_mut());
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1142,7 +1270,7 @@ fn load_file(doc: &Rc<Doc>, path: &Path) {
     watch(doc, path);
     let file = gio::File::for_path(path);
     gtk4::RecentManager::default().add_item(&file.uri());
-    let key = fold::hash_hex(fold::content_hash(&text));
+    let key = fold::hash_hex(fold::content_hash(text));
     doc.folds.restore(&sidecar::load(&key));
     refresh_folds(doc);
     rebuild_sidebar(doc);
@@ -1172,10 +1300,8 @@ fn load_untitled(doc: &Rc<Doc>, text: &str, name: &str) {
     rebuild_sidebar(doc);
 }
 
-/// Autosave: every buffer change writes the file, so the disk is
-/// always the truth and there is no dirty state to lose. Programmatic
-/// whole-document edits suppress the handler via `loading` and call
-/// [`autosave`] themselves.
+/// Programmatic whole-document edits suppress the changed handler via
+/// `loading` and call [`autosave`] themselves.
 fn wire_autosave(doc: &Rc<Doc>) {
     doc.buffer.connect_changed(glib::clone!(
         #[strong]
@@ -1189,29 +1315,25 @@ fn wire_autosave(doc: &Rc<Doc>) {
     ));
 }
 
-/// Watch the file for external changes. The buffer never holds
-/// unsaved state, so an external change always reloads; the cursor
-/// and scroll position stay where they were, clamped.
+/// Reload external changes while there is no failed save to resolve.
 fn watch(doc: &Rc<Doc>, path: &Path) {
-    let file = gio::File::for_path(path);
+    let file = gio::File::for_path(path.canonicalize().as_deref().unwrap_or(path));
     let monitor = file
-        .monitor_file(gio::FileMonitorFlags::empty(), gio::Cancellable::NONE)
+        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok();
     if let Some(monitor) = &monitor {
-        let file_for_signal = file.clone();
+        let path = path.to_path_buf();
         monitor.connect_changed(glib::clone!(
             #[strong]
             doc,
-            #[strong]
-            file_for_signal,
             move |_, _, _, _| {
-                if *doc.loading.borrow() {
+                if *doc.loading.borrow()
+                    || doc.failed_save.borrow().is_some()
+                    || doc.path.borrow().as_deref() != Some(&path)
+                {
                     return;
                 }
-                let Some(path) = file_for_signal.path() else {
-                    return;
-                };
-                let Ok(text) = std::fs::read_to_string(path) else {
+                let Ok(text) = std::fs::read_to_string(&path) else {
                     return;
                 };
                 let current =
@@ -1228,6 +1350,7 @@ fn watch(doc: &Rc<Doc>, path: &Path) {
                 *doc.loading.borrow_mut() = true;
                 doc.buffer.set_text(&text);
                 *doc.loading.borrow_mut() = false;
+                *doc.synced_text.borrow_mut() = text;
                 let len = doc.buffer.char_count();
                 cursor = cursor.min(len);
                 upper = upper.min(len);
@@ -1266,7 +1389,12 @@ fn wire_actions(app: &Application, window: &ApplicationWindow, doc: &Rc<Doc>) {
                         if let Ok(file) = result
                             && let Some(path) = file.path()
                         {
-                            load_file(&doc, &path);
+                            if doc.failed_save.borrow().is_none() {
+                                load_file(&doc, &path);
+                            } else {
+                                let opening = doc.clone();
+                                confirm_discard(&doc.window, move || load_file(&opening, &path));
+                            }
                         }
                     }
                 ),
@@ -1296,14 +1424,7 @@ fn wire_actions(app: &Application, window: &ApplicationWindow, doc: &Rc<Doc>) {
                         if let Ok(file) = result
                             && let Some(path) = file.path()
                         {
-                            let text = doc.buffer.text(
-                                &doc.buffer.start_iter(),
-                                &doc.buffer.end_iter(),
-                                true,
-                            );
-                            if std::fs::write(&path, text.as_str()).is_ok() {
-                                load_file(&doc, &path);
-                            }
+                            save_to(&doc, &path);
                         }
                     }
                 ),
@@ -1316,8 +1437,8 @@ fn wire_actions(app: &Application, window: &ApplicationWindow, doc: &Rc<Doc>) {
     let quit = gio::SimpleAction::new("quit", None);
     quit.connect_activate(glib::clone!(
         #[strong]
-        app,
-        move |_, _| app.quit()
+        window,
+        move |_, _| window.close()
     ));
     app.add_action(&quit);
     app.set_accels_for_action("app.quit", &["<Control>q"]);

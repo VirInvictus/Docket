@@ -2,6 +2,14 @@
 
 Newest first.
 
+## v1.1.4 (2026-12-02)
+
+- Autosave and Save As finish writing a replacement before committing
+  it to disk. A write failure leaves the previous file intact. The editor
+  keeps the draft and offers Retry Save and Save As. If another editor
+  changed the original while the draft was pending, use Save As to keep
+  both versions (#13).
+
 ## v1.1.3 (2026-11-20)
 
 - vir-gtk lock moved 1.4.3 → 1.5.0 (`d37ef6e`): the shared base

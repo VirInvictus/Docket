@@ -169,6 +169,7 @@ fixture, query, and expected item ids as data.
 - [x] Real app icon replacing the placeholder logo
 - [x] Flatpak manifest on the GNOME 50 runtime
 - [x] Release job gated on tags
+- [x] Atomic autosave and Save As with draft recovery after a write failure (v1.1.4, #13)
 - [x] The audit pass: spec-compliance review and doc-drift audit
       over the whole tree, every finding verified before acting;
       the defects fixed (folded content could drop from the file
