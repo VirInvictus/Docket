@@ -72,7 +72,7 @@ modules:
   - name: docket
     buildsystem: simple
     build-commands:
-      - cargo build --release --offline --package docket
+      - cargo build --release --offline --locked --package docket
       - install -Dm755 target/release/docket ${FLATPAK_DEST}/bin/docket
       - install -Dm644 data/io.github.virinvictus.Docket.desktop ${FLATPAK_DEST}/share/applications/io.github.virinvictus.Docket.desktop
       - install -Dm644 data/io.github.virinvictus.Docket.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.virinvictus.Docket.metainfo.xml
@@ -92,5 +92,6 @@ modules:
       # repo-manifest rhythm.
       - type: git
         url: https://github.com/VirInvictus/Docket.git
-        tag: v1.0.0
+        tag: v1.1.5
+        commit: 613f82136bb477796c89598e32a7c6d7fbebfaf1
       - cargo-sources.json
