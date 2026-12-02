@@ -18,12 +18,15 @@ use crate::tz;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DateTime(pub i64);
 
-const MS: i64 = 1;
-const SECOND: i64 = 1000;
-const MINUTE: i64 = 60 * SECOND;
-const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
-const WEEK: i64 = 7 * DAY;
+// Parsed integers are at most i64. Use wider intermediates for scaling
+// and calendar carry, then check each offset and resulting instant
+// against the public millisecond timeline.
+const MS: i128 = 1;
+const SECOND: i128 = 1000;
+const MINUTE: i128 = 60 * SECOND;
+const HOUR: i128 = 60 * MINUTE;
+const DAY: i128 = 24 * HOUR;
+const WEEK: i128 = 7 * DAY;
 
 /// Milliseconds on the local timeline for "right now".
 pub fn now() -> i64 {
@@ -39,17 +42,17 @@ pub fn parse(text: &str, reference: i64) -> Option<DateTime> {
 // Civil calendar math (proleptic Gregorian; Howard Hinnant's algorithms)
 // ---------------------------------------------------------------------
 
-pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+fn days_from_civil(y: i128, m: u32, d: u32) -> i128 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
-    let mp = (if m > 2 { m - 3 } else { m + 9 }) as i64;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let mp = i128::from(if m > 2 { m - 3 } else { m + 9 });
+    let doy = (153 * mp + 2) / 5 + i128::from(d) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+fn civil_from_days(days: i128) -> (i128, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -63,15 +66,15 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 /// Weekday index, Monday = 0.
-fn weekday_mon0(days: i64) -> i64 {
+fn weekday_mon0(days: i128) -> i128 {
     (days + 3).rem_euclid(7)
 }
 
-fn is_leap(y: i64) -> bool {
+fn is_leap(y: i128) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
-fn days_in_month(y: i64, m: u32) -> u32 {
+fn days_in_month(y: i128, m: u32) -> u32 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -88,28 +91,28 @@ fn days_in_month(y: i64, m: u32) -> u32 {
 
 /// Calendar month arithmetic with the reference behavior's clamp:
 /// Jan 31 + 1 month lands on Feb 28/29, not March 3.
-fn add_months(y: i64, m: u32, d: u32, delta: i64) -> i64 {
-    let total = y * 12 + m as i64 - 1 + delta;
+fn add_months(y: i128, m: u32, d: u32, delta: i128) -> i128 {
+    let total = y * 12 + i128::from(m) - 1 + delta;
     let ny = total.div_euclid(12);
     let nm = (total.rem_euclid(12) + 1) as u32;
     let nd = d.min(days_in_month(ny, nm));
     days_from_civil(ny, nm, nd)
 }
 
-fn midnight(ms: i64) -> i64 {
+fn midnight(ms: i128) -> i128 {
     ms.div_euclid(DAY) * DAY
 }
 
 /// A moment as (days since epoch, milliseconds of the day).
-fn split(ms: i64) -> (i64, i64) {
+fn split(ms: i128) -> (i128, i128) {
     (ms.div_euclid(DAY), ms.rem_euclid(DAY))
 }
 
-fn year_of(ms: i64) -> i64 {
+fn year_of(ms: i128) -> i128 {
     civil_from_days(split(ms).0).0
 }
 
-fn join(days: i64, ms_of_day: i64) -> i64 {
+fn join(days: i128, ms_of_day: i128) -> i128 {
     days * DAY + ms_of_day
 }
 
@@ -277,8 +280,8 @@ impl<'a> Scanner<'a> {
 /// shift in months (quarters are three months, years twelve).
 #[derive(Debug, Clone, Copy)]
 enum Duration {
-    Fixed(i64),
-    Months(i64),
+    Fixed(i128),
+    Months(i128),
 }
 
 fn parse_grammar(text: &str, reference: i64) -> Option<DateTime> {
@@ -288,8 +291,9 @@ fn parse_grammar(text: &str, reference: i64) -> Option<DateTime> {
         return None;
     }
     let mut p = Scanner { text, pos: 0 };
-    let mut base: Option<i64> = None;
-    let mut time_of_day: Option<i64> = None;
+    let reference = i128::from(reference);
+    let mut base = None;
+    let mut time_of_day = None;
     let mut durations: Vec<Duration> = Vec::new();
 
     p.skip_ws();
@@ -315,20 +319,16 @@ fn parse_grammar(text: &str, reference: i64) -> Option<DateTime> {
     // Evaluation: date (midnight) or now; a time floors the base to
     // midnight first; then durations apply in order. Duration-only
     // expressions keep the reference's time of day.
-    let mut ms = match (base, time_of_day) {
-        (Some(b), Some(tod)) => midnight(b) + tod,
-        (Some(b), None) => b,
-        (None, Some(tod)) => midnight(reference) + tod,
-        (None, None) => reference,
-    };
-    for d in durations {
-        ms = match d {
-            Duration::Fixed(f) => ms + f,
-            Duration::Months(delta) => {
-                let (days, tod) = split(ms);
-                let (y, m, d) = civil_from_days(days);
-                join(add_months(y, m, d, delta), tod)
-            }
+    let base = base.unwrap_or(reference);
+    let mut ms = i64::try_from(match time_of_day {
+        Some(tod) => midnight(base) + tod,
+        None => base,
+    })
+    .ok()?;
+    for duration in durations {
+        ms = match duration {
+            Duration::Fixed(offset) => ms.checked_add(i64::try_from(offset).ok()?)?,
+            Duration::Months(months) => i64::try_from(shift_months(i128::from(ms), months)).ok()?,
         };
     }
     Some(DateTime(ms))
@@ -338,7 +338,7 @@ fn parse_grammar(text: &str, reference: i64) -> Option<DateTime> {
 /// weekday names (optionally with this/next/last), and
 /// specifier-plus-unit forms. A pure date lands on midnight; the
 /// `now` keyword keeps the reference's time of day.
-fn try_date(p: &mut Scanner, reference: i64) -> Option<i64> {
+fn try_date(p: &mut Scanner, reference: i128) -> Option<i128> {
     let save = p.pos;
 
     // Keywords, whole words only.
@@ -372,7 +372,7 @@ fn try_date(p: &mut Scanner, reference: i64) -> Option<i64> {
         if !guarded {
             p.pos = after_year;
             p.skip_ws();
-            let parsed = (|| -> Option<i64> {
+            let parsed = (|| -> Option<i128> {
                 let mut month = 1u32;
                 let mut day = 1u32;
                 if p.peek_byte() == Some(b'-') {
@@ -389,10 +389,10 @@ fn try_date(p: &mut Scanner, reference: i64) -> Option<i64> {
                 }
                 // Out-of-range fields normalize by carry, like the
                 // reference constructor (month 13, day 32, ...).
-                let total = year * 12 + month as i64 - 1;
+                let total = i128::from(year) * 12 + i128::from(month) - 1;
                 let y2 = total.div_euclid(12);
                 let m2 = (total.rem_euclid(12) + 1) as u32;
-                Some(days_from_civil(y2, m2, 1) + (day as i64 - 1))
+                Some(days_from_civil(y2, m2, 1) + (i128::from(day) - 1))
             })();
             match parsed {
                 Some(days) => return Some(days * DAY),
@@ -411,9 +411,9 @@ fn try_date(p: &mut Scanner, reference: i64) -> Option<i64> {
         .find_map(|w| {
             if p.eat_ci_word(w) {
                 Some(match *w {
-                    "this" => 0i64,
-                    "next" => 1i64,
-                    _ => -1i64,
+                    "this" => 0i128,
+                    "next" => 1,
+                    _ => -1,
                 })
             } else {
                 None
@@ -450,7 +450,7 @@ fn try_date(p: &mut Scanner, reference: i64) -> Option<i64> {
         p.pos += len;
         let today = split(reference).0;
         let week_start = today - weekday_mon0(today);
-        return Some((week_start + wi as i64 + relative.unwrap_or(0) * 7) * DAY);
+        return Some((week_start + wi as i128 + relative.unwrap_or(0) * 7) * DAY);
     }
     // A consumed specifier must survive the month/weekday misses.
     if relative.is_none() {
@@ -482,7 +482,7 @@ fn unit_at(p: &Scanner) -> Option<(Unit, usize)> {
         .map(|(_, unit)| (*unit, run.len()))
 }
 
-fn start_of_unit(ms: i64, unit: Unit) -> i64 {
+fn start_of_unit(ms: i128, unit: Unit) -> i128 {
     let (days, tod) = split(ms);
     match unit {
         Unit::Millisecond => ms,
@@ -506,18 +506,11 @@ fn start_of_unit(ms: i64, unit: Unit) -> i64 {
     }
 }
 
-fn add_unit(ms: i64, unit: Unit, n: i64) -> i64 {
+fn add_unit(ms: i128, unit: Unit, n: i128) -> i128 {
     match unit {
-        Unit::Month | Unit::Quarter | Unit::Year => {
-            let (days, tod) = split(ms);
-            let (y, m, d) = civil_from_days(days);
-            let months = match unit {
-                Unit::Month => n,
-                Unit::Quarter => 3 * n,
-                _ => 12 * n,
-            };
-            join(add_months(y, m, d, months), tod)
-        }
+        Unit::Month => shift_months(ms, n),
+        Unit::Quarter => shift_months(ms, 3 * n),
+        Unit::Year => shift_months(ms, 12 * n),
         Unit::Week | Unit::IsoWeek => ms + n * WEEK,
         Unit::Day => ms + n * DAY,
         Unit::Hour => ms + n * HOUR,
@@ -527,10 +520,16 @@ fn add_unit(ms: i64, unit: Unit, n: i64) -> i64 {
     }
 }
 
+fn shift_months(ms: i128, months: i128) -> i128 {
+    let (days, tod) = split(ms);
+    let (y, m, d) = civil_from_days(days);
+    join(add_months(y, m, d, months), tod)
+}
+
 /// Try the time forms: `at? H am|pm` (period required) or
 /// `H:MM[:SS[:SSS]]` with an optional period. `pm` adds twelve
 /// hours, unconditionally, exactly like the reference grammar.
-fn try_time(p: &mut Scanner) -> Option<i64> {
+fn try_time(p: &mut Scanner) -> Option<i128> {
     let save = p.pos;
 
     // at-form
@@ -547,7 +546,7 @@ fn try_time(p: &mut Scanner) -> Option<i64> {
         };
         if let Some(period) = period {
             p.pos += run.len();
-            return Some(h * HOUR + period);
+            return Some(i128::from(h) * HOUR + period);
         }
     }
     p.pos = save;
@@ -559,17 +558,17 @@ fn try_time(p: &mut Scanner) -> Option<i64> {
             p.pos = after_h + 1;
             let (m, ml) = digit_run(p.text, p.pos)?;
             p.pos += ml;
-            let mut tod = h * HOUR + m * MINUTE;
+            let mut tod = i128::from(h) * HOUR + i128::from(m) * MINUTE;
             if p.peek_byte() == Some(b':') {
                 p.pos += 1;
                 let (s, sl) = digit_run(p.text, p.pos)?;
                 p.pos += sl;
-                tod += s * SECOND;
+                tod += i128::from(s) * SECOND;
                 if p.peek_byte() == Some(b':') {
                     p.pos += 1;
                     let (ms, msl) = digit_run(p.text, p.pos)?;
                     p.pos += msl;
-                    tod += ms;
+                    tod += i128::from(ms);
                 }
             }
             p.skip_ws();
@@ -593,7 +592,7 @@ fn try_time(p: &mut Scanner) -> Option<i64> {
 /// optional between all three.
 fn try_duration(p: &mut Scanner) -> Option<Duration> {
     let save = p.pos;
-    let mut sign = 1i64;
+    let mut sign = 1i128;
     match p.peek_byte() {
         Some(b'+') => p.pos += 1,
         Some(b'-') => {
@@ -602,7 +601,6 @@ fn try_duration(p: &mut Scanner) -> Option<Duration> {
         }
         _ => {}
     }
-    p.skip_ws();
     p.skip_ws();
     let Some((n, l)) = digit_run(p.text, p.pos) else {
         p.pos = save;
@@ -616,16 +614,17 @@ fn try_duration(p: &mut Scanner) -> Option<Duration> {
         return None;
     };
     p.pos += ul;
+    let n = sign * i128::from(n);
     Some(match unit {
-        Unit::Month => Duration::Months(sign * n),
-        Unit::Quarter => Duration::Months(sign * n * 3),
-        Unit::Year => Duration::Months(sign * n * 12),
-        Unit::Millisecond => Duration::Fixed(sign * n * MS),
-        Unit::Second => Duration::Fixed(sign * n * SECOND),
-        Unit::Minute => Duration::Fixed(sign * n * MINUTE),
-        Unit::Hour => Duration::Fixed(sign * n * HOUR),
-        Unit::Day => Duration::Fixed(sign * n * DAY),
-        Unit::Week | Unit::IsoWeek => Duration::Fixed(sign * n * WEEK),
+        Unit::Month => Duration::Months(n),
+        Unit::Quarter => Duration::Months(n * 3),
+        Unit::Year => Duration::Months(n * 12),
+        Unit::Millisecond => Duration::Fixed(n * MS),
+        Unit::Second => Duration::Fixed(n * SECOND),
+        Unit::Minute => Duration::Fixed(n * MINUTE),
+        Unit::Hour => Duration::Fixed(n * HOUR),
+        Unit::Day => Duration::Fixed(n * DAY),
+        Unit::Week | Unit::IsoWeek => Duration::Fixed(n * WEEK),
     })
 }
 
@@ -678,9 +677,10 @@ fn parse_iso_week_date(text: &str) -> Option<DateTime> {
         return None;
     }
     // ISO week 1 is the week containing the first Thursday.
-    let jan1 = days_from_civil(year, 1, 1);
+    let jan1 = days_from_civil(i128::from(year), 1, 1);
     let week1_monday = jan1 - weekday_mon0(jan1) + if weekday_mon0(jan1) <= 3 { 0 } else { 7 };
-    Some(DateTime((week1_monday + (week - 1) * 7 + (day - 1)) * DAY))
+    let week_day = week1_monday + i128::from(week - 1) * 7 + i128::from(day - 1);
+    i64::try_from(week_day * DAY).ok().map(DateTime)
 }
 
 /// `YYYY-MM-DD[T ]HH:MM[:SS[.fff|:fff]]` with an optional zone
@@ -753,11 +753,14 @@ fn parse_iso_datetime(text: &str) -> Option<DateTime> {
         return None;
     }
 
-    let wall = days_from_civil(y, mo as u32, d as u32) * DAY
-        + hh * HOUR
-        + mm * MINUTE
-        + ss * SECOND
-        + ms_of_ss;
+    let wall = i64::try_from(
+        days_from_civil(i128::from(y), mo as u32, d as u32) * DAY
+            + i128::from(hh) * HOUR
+            + i128::from(mm) * MINUTE
+            + i128::from(ss) * SECOND
+            + i128::from(ms_of_ss),
+    )
+    .ok()?;
     let offset_ms = match b.get(i) {
         None => return Some(DateTime(wall)),
         Some(b'Z') => {
@@ -814,7 +817,7 @@ fn parse_iso_datetime(text: &str) -> Option<DateTime> {
 /// nonzero; plus `:ss` when seconds are; plus `:SSS` (after a colon,
 /// per the reference) when milliseconds are.
 pub fn format(ms: i64) -> String {
-    let (days, tod) = split(ms);
+    let (days, tod) = split(i128::from(ms));
     let (y, mo, d) = civil_from_days(days);
     let hh = tod / HOUR;
     let mm = (tod % HOUR) / MINUTE;
@@ -842,7 +845,7 @@ mod tests {
 
     /// Reference instant: Monday, 2026-10-12, 15:04:05 local.
     fn ref_ms() -> i64 {
-        days_from_civil(2026, 10, 12) * DAY + 15 * HOUR + 4 * MINUTE + 5 * SECOND
+        at(2026, 10, 12, 15, 4, 5)
     }
 
     fn p(text: &str) -> i64 {
@@ -855,8 +858,41 @@ mod tests {
         assert!(parse(text, ref_ms()).is_none(), "expected None: {text}");
     }
 
-    fn at(y: i64, mo: u32, d: u32, h: i64, mi: i64, s: i64) -> i64 {
-        days_from_civil(y, mo, d) * DAY + h * HOUR + mi * MINUTE + s * SECOND
+    fn at(y: i128, mo: u32, d: u32, h: i128, mi: i128, s: i128) -> i64 {
+        i64::try_from(days_from_civil(y, mo, d) * DAY + h * HOUR + mi * MINUTE + s * SECOND)
+            .unwrap()
+    }
+
+    #[test]
+    fn relative_magnitudes_outside_the_timeline_fail() {
+        assert_eq!(
+            parse("106751991167 days", 0),
+            Some(DateTime(9_223_372_036_828_800_000))
+        );
+        for text in [
+            "106751991168 days",
+            "-106751991168 days",
+            "1 day 106751991168 days",
+            "9223372036854775807 months",
+            "-9223372036854775807 quarters",
+            "9223372036854775807 years",
+            "9223372036854775807",
+            "9223372036854775807:00",
+        ] {
+            assert_eq!(parse(text, 0), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn relative_accumulation_checks_the_reference_and_each_offset() {
+        assert_eq!(parse("1 ms", i64::MAX - 1), Some(DateTime(i64::MAX)));
+        assert_eq!(parse("1 ms", i64::MAX), None);
+        assert_eq!(parse("1 ms 1 ms -1 ms", i64::MAX - 1), None);
+        assert_eq!(parse("-1 ms", i64::MIN + 1), Some(DateTime(i64::MIN)));
+        assert_eq!(parse("-1 ms", i64::MIN), None);
+        assert_eq!(parse("next ms", i64::MAX), None);
+        assert_eq!(parse("now", i64::MIN), Some(DateTime(i64::MIN)));
+        assert_eq!(parse("today", i64::MIN), None);
     }
 
     #[test]
@@ -933,7 +969,9 @@ mod tests {
 
     #[test]
     fn duration_aliases() {
-        let dur = |text: &str, ms: i64| assert_eq!(p(text), ref_ms() + ms, "dur {text}");
+        let dur = |text: &str, ms| {
+            assert_eq!(i128::from(p(text)), i128::from(ref_ms()) + ms, "dur {text}");
+        };
         dur("3 ms", 3);
         dur("3 s", 3 * SECOND);
         dur("3 seconds", 3 * SECOND);
@@ -960,8 +998,8 @@ mod tests {
     #[test]
     fn number_unit_disambiguation() {
         // "2012 seconds" is a duration, not the year 2012.
-        assert_eq!(p("2012 seconds"), ref_ms() + 2012 * SECOND);
-        assert_eq!(p("2012s"), ref_ms() + 2012 * SECOND);
+        assert_eq!(p("2012 seconds"), ref_ms() + 2012 * SECOND as i64);
+        assert_eq!(p("2012s"), ref_ms() + 2012 * SECOND as i64);
         assert_eq!(p("2012"), at(2012, 1, 1, 0, 0, 0));
     }
 
@@ -997,7 +1035,7 @@ mod tests {
         let offset = crate::tz::local_offset_seconds(1_454_302_800);
         assert_eq!(z, zoneless + offset as i64 * 1000);
         // An explicit offset converts through to local.
-        assert_eq!(p("2016-02-01T05:00:00-05:00") - z, 5 * HOUR);
+        assert_eq!(p("2016-02-01T05:00:00-05:00") - z, 5 * HOUR as i64);
     }
 
     #[test]

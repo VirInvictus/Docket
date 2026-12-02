@@ -16,9 +16,9 @@ The design contract lives in [spec.md](spec.md); the work plan in
 
 ## Status
 
-v1.1.4: autosave and Save As preserve the last complete file if a
-write fails and keep the draft available for recovery. The
-full format, search, and date engine; a folding editor with the
+v1.1.5 fixes New from Template and out-of-range date comparisons.
+Autosave and Save As keep the previous file and the unsaved draft
+if a write fails. The full format, search, and date engine; a folding editor with the
 complete fold-command cluster, structural editing (moves, Delete
 Items, Select Branch, Format As), and focus; live filtering with
 the full query language; a sidebar of projects, saved searches,

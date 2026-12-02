@@ -57,6 +57,7 @@ fixture, query, and expected item ids as data.
       documented precedence and right-associative chaining
 - [x] Slicing: `[n]`, `[n:m]`, `[n:]`, `[:m]`, negative indices,
       clamping, exclusive ends
+- [x] Reject dates outside the millisecond timeline without interrupting a query (v1.1.5, #12)
 - [x] Failure semantics: missing or unparseable values compare
       false rather than erroring; an invalid regex matches nothing;
       a parse failure reports the error and yields empty results
@@ -198,6 +199,7 @@ search surface; Ctrl+F stays reserved).
 - [x] Focus keys: Focus In/Out (Ctrl+Alt+Left/Right) and Go Home
       (Ctrl+Shift+H)
 - [x] New-list action and a menu surface for the command set
+- [x] New from Template opens each bundled template in a new window (v1.1.5, #11)
 - [x] 1.0 pass: spec-compliance review, patchnotes, tagged release
 
 ## Phase 10 and later (post-1.0 candidates, unsequenced)

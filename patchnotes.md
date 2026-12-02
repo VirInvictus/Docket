@@ -2,6 +2,15 @@
 
 Newest first.
 
+## v1.1.5 (2026-12-02)
+
+- New from Template opens the chosen template in an untitled window.
+  Docket accepts both forms of the template option and reports an
+  unknown or missing name before opening a window (#11).
+- Out-of-range dates compare false without interrupting the rest of
+  the search. Duration conversion, accumulation, and calendar shifts
+  reject values outside the millisecond timeline (#12).
+
 ## v1.1.4 (2026-12-02)
 
 - Autosave and Save As finish writing a replacement before committing

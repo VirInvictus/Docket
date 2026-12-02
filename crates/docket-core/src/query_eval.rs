@@ -397,21 +397,17 @@ enum Coerced {
     Date(i64),
 }
 
-fn coerce(s: &str, mods: &str, now: i64) -> Coerced {
+fn coerce(s: &str, mods: &str, now: i64) -> Option<Coerced> {
     if mods.contains('d') {
-        // An unparseable date compares false: NaN does exactly that.
-        return match dates::parse(s, now) {
-            Some(d) => Coerced::Date(d.0),
-            None => Coerced::Num(f64::NAN),
-        };
+        return dates::parse(s, now).map(|d| Coerced::Date(d.0));
     }
     if mods.contains('n') {
-        return Coerced::Num(js_parse_float(s));
+        return Some(Coerced::Num(js_parse_float(s)));
     }
     if mods.contains('s') {
-        return Coerced::Str(s.to_string());
+        return Some(Coerced::Str(s.to_string()));
     }
-    Coerced::Str(s.to_lowercase())
+    Some(Coerced::Str(s.to_lowercase()))
 }
 
 /// JavaScript-style `parseFloat`: the leading numeric prefix, or NaN.
@@ -493,7 +489,11 @@ fn apply_rel(left: String, right: String, rel: Rel, mods: &str, now: i64) -> boo
         };
     }
 
-    match (coerce(&left, mods, now), coerce(&right, mods, now)) {
+    // If either date is invalid, even inequality is false.
+    let (Some(left), Some(right)) = (coerce(&left, mods, now), coerce(&right, mods, now)) else {
+        return false;
+    };
+    match (left, right) {
         (Coerced::Num(a), Coerced::Num(b)) => match rel {
             Rel::Eq => a == b,
             Rel::Ne => a != b,
@@ -513,7 +513,6 @@ fn apply_rel(left: String, right: String, rel: Rel, mods: &str, now: i64) -> boo
             Rel::Ge => a >= b,
             _ => false,
         },
-        // A date or number that failed to parse compares false.
         (Coerced::Num(_), _) | (_, Coerced::Num(_)) => false,
         (Coerced::Date(_), _) | (_, Coerced::Date(_)) => false,
         (Coerced::Str(a), Coerced::Str(b)) => match rel {

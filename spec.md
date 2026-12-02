@@ -260,12 +260,17 @@ when nonzero.
 
 The `[d]` relation modifier compares both sides of a predicate as
 dates, so `@due < tomorrow` behaves as a date comparison.
+A date outside the signed 64-bit millisecond timeline is treated as
+unparseable, including when applying a duration would overflow.
 
 ### Editor behavior
 
 - One window per document. Open and save through standard file
   dialogs; recent documents in the usual place; a welcome document
   on first run.
+- New from Template opens a shipped template in a new untitled
+  document. From the command line, use `docket --template NAME`
+  or `docket --template=NAME`. A missing or unknown name is an error.
 - **Continuous autosave.** Each edit to a named document saves
   automatically. Autosave and Save As replace a file only after writing
   a complete copy next to it. A failed save keeps the old file and shows

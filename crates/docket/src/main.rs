@@ -66,27 +66,53 @@ thread_local! {
 }
 
 fn main() -> glib::ExitCode {
-    // `docket --template <name>` starts an untitled window from a
-    // shipped template (the New-from-template menu spawns it).
-    let template = std::env::args()
-        .nth(1)
-        .filter(|a| a == "--template")
-        .and_then(|_| std::env::args().nth(2))
-        .or_else(|| {
-            std::env::args()
-                .nth(1)
-                .and_then(|a| a.strip_prefix("--template=").map(|id| id.to_string()))
-        });
-
     let app = Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_OPEN)
+        .flags(
+            gio::ApplicationFlags::NON_UNIQUE
+                | gio::ApplicationFlags::HANDLES_OPEN
+                | gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+        )
         .build();
-    app.connect_activate(move |app| activate(app, None, template.as_deref()));
-    // Command-line documents arrive here through GApplication.
+    app.add_main_option(
+        "template",
+        glib::Char::from(0u8),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Open an untitled document from a shipped template",
+        Some("NAME"),
+    );
+    app.connect_handle_local_options(|_, options| {
+        if let Some(name) = options.lookup::<String>("template").ok().flatten()
+            && template_by_id(&name).is_none()
+        {
+            eprintln!("docket: Unknown template {name:?}");
+            return std::ops::ControlFlow::Break(glib::ExitCode::FAILURE);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    app.connect_activate(|app| activate(app, None, None));
     app.connect_open(|app, files, _| {
         let path = files.first().and_then(|f| f.path());
         activate(app, path.as_deref(), None);
+    });
+    app.connect_command_line(|app, command| {
+        let template = command
+            .options_dict()
+            .lookup::<String>("template")
+            .ok()
+            .flatten();
+        let arguments = command.arguments();
+        match (template.as_deref(), arguments.get(1)) {
+            (Some(_), Some(_)) => {
+                eprintln!("docket: --template cannot be combined with a document path");
+                return glib::ExitCode::FAILURE;
+            }
+            (Some(name), None) => activate(app, None, Some(name)),
+            (None, Some(path)) => app.open(&[command.create_file_for_arg(path)], ""),
+            (None, None) => app.activate(),
+        }
+        glib::ExitCode::SUCCESS
     });
     app.run()
 }
@@ -292,7 +318,7 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
     match initial {
         Some(path) => load_file(&doc, path),
         None => match template.and_then(template_by_id) {
-            Some(text) => load_untitled(&doc, &text, template.unwrap_or("Template")),
+            Some(text) => load_untitled(&doc, text, template.unwrap_or("Template")),
             None => load_welcome(&doc),
         },
     }
@@ -919,11 +945,11 @@ fn fold_hash_line(text: &str, hash: u64) -> Option<usize> {
 }
 
 /// The template text for a menu id, case-insensitive.
-fn template_by_id(id: &str) -> Option<String> {
+fn template_by_id(id: &str) -> Option<&'static str> {
     templates::TEMPLATES
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(id))
-        .map(|(_, text)| (*text).to_string())
+        .map(|(_, text)| *text)
 }
 
 fn cmd_archive(doc: &Rc<Doc>) {

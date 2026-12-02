@@ -100,3 +100,16 @@ fn parse_failures_carry_a_reportable_message() {
         assert!(!err.message.is_empty(), "query {bad:?}");
     }
 }
+
+#[test]
+fn an_out_of_range_date_does_not_prevent_other_matches() {
+    let doc = Document::load("- Unrepresentable @due(106751991168 days)\n- Valid @due(2 days)\n");
+    let query = Query::parse("@due >[d] 1 day").unwrap();
+    assert_eq!(query.run_at(&doc, 0), [1]);
+
+    let query = Query::parse("@due <[d] 106751991168 days or @text contains Valid").unwrap();
+    assert_eq!(query.run_at(&doc, 0), [1]);
+
+    let query = Query::parse("@due !=[d] 106751991168 days").unwrap();
+    assert!(query.run_at(&doc, 0).is_empty());
+}
