@@ -59,6 +59,10 @@ reference libraries. Docket is an independent implementation: it is
 not affiliated with or endorsed by Hog Bay Software, whose TaskPaper
 application and name remain theirs.
 
+## Reporting issues
+
+Use the [issue tracker](https://github.com/VirInvictus/Docket/issues) for reproducible defects. Include the project version, relevant environment details and reproduction steps; remove credentials and private data from logs or examples.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
