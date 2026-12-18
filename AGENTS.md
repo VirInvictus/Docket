@@ -17,7 +17,7 @@ only crate that touches gtk4, sourceview5, or vir-gtk).
   normative reference is the public User's Guide (guide.taskpaper.com;
   the live site blocks datacenter fetches, so use Wayback Machine
   snapshots and cite page plus snapshot date). The workspace keeps
-  reference clones, cataloged in ~/.gitrepos/CLAUDE.md: the format
+  reference clones, cataloged in ~/.gitrepos/AGENTS.md: the format
   author's MIT-licensed libraries (birch-outline, BirchOutline,
   aequery) and other TaskPaper tools (restricted-source or
   unlicensed). These may be mined for behavioral facts: rules,
@@ -40,7 +40,7 @@ only crate that touches gtk4, sourceview5, or vir-gtk).
 ## References while building
 
 The workspace keeps four reference clones with phase-scoped
-retention (cataloged in ~/.gitrepos/CLAUDE.md): birch-outline
+retention (cataloged in ~/.gitrepos/AGENTS.md): birch-outline
 (MIT; through Phase 4, the engine oracle and test-case source),
 taskpaper-mode (through Phase 3, the community query/date
 cross-check), the TaskPaper 3 app source (through Phase 7,
