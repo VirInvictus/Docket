@@ -63,6 +63,10 @@ application and name remain theirs.
 
 Use the [issue tracker](https://github.com/VirInvictus/Docket/issues) for reproducible defects. Include the project version, relevant environment details and reproduction steps; remove credentials and private data from logs or examples.
 
+## On the site
+
+The [Docket entry](https://virinvictus.github.io/codex/docket/) in the Vir Invictus software catalogue.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
