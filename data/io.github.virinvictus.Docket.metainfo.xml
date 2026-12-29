@@ -36,6 +36,24 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.7" date="2026-12-28">
+      <description>
+        <p>Editing a filtered list keeps the search and focus ruling
+        visibility. Focus targets the chosen project when titles
+        repeat, Archive Done moves each completed branch once,
+        negative regex shorthands and numeric inequality follow the
+        failure semantics, and the sidebar census walks large
+        outlines in linear time.</p>
+      </description>
+    </release>
+    <release version="1.1.6" date="2026-12-28">
+      <description>
+        <p>Trailing blank lines survive every round trip. Autosave
+        never replaces external edits queued for reload, cut removes
+        only the visible ranges, and closing or opening over an
+        edited untitled list asks first.</p>
+      </description>
+    </release>
     <release version="1.1.5" date="2026-12-02">
       <description>
         <p>New from Template opens an untitled window with the selected
