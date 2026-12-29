@@ -93,5 +93,5 @@ modules:
       - type: git
         url: https://github.com/VirInvictus/Docket.git
         tag: v1.2.0
-        commit: 613f82136bb477796c89598e32a7c6d7fbebfaf1
+        commit: e14c72a445b9bb3420e01c26b5e176d36fddea6d
       - cargo-sources.json
