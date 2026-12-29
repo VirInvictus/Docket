@@ -32,6 +32,7 @@ The document contract, complete and pinned by tests.
       `@id` / `@text` / `@type`
 - [x] Lossless writer: parse/serialize idempotence tests over the
       whole fixture corpus
+- [x] Trailing blank items round-trip byte-stably (v1.1.6, #21)
 - [x] Fixture corpus: real-world-shaped `.taskpaper` files covering
       the ecosystem's known quirks (space-indented files, spaced
       `@done (date)` variants, email addresses and URLs in prose,
@@ -131,6 +132,8 @@ fixture, query, and expected item ids as data.
 - [x] Folding: any item with children folds via the gutter marker
       (click toggles); the caret is guarded out of hidden ranges;
       copy and cut never leak folded text
+- [x] Cut over folded text removes only the visible ranges
+      (v1.1.6, #23)
 - [x] Editing: smart enter (task continuation, project child,
       empty-item behavior, depth rule via anchor depth); Tab /
       Shift-Tab indent (never a literal tab); backspace at column
@@ -171,6 +174,8 @@ fixture, query, and expected item ids as data.
 - [x] Flatpak manifest on the GNOME 50 runtime
 - [x] Release job gated on tags
 - [x] Atomic autosave and Save As with draft recovery after a write failure (v1.1.4, #13)
+- [x] Autosave refuses to replace external edits queued for reload (v1.1.6, #22)
+- [x] Close and Open guard edited untitled lists until the first Save As (v1.1.6, #24)
 - [x] The audit pass: spec-compliance review and doc-drift audit
       over the whole tree, every finding verified before acting;
       the defects fixed (folded content could drop from the file

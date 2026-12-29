@@ -169,7 +169,7 @@ mod path_tests {
         // subtree. The absolute `//*` matches everything everywhere
         // by contract, which is why focus mode must not use it.
         use crate::{Document, Query};
-        let doc = Document::load("Home:\n\t- a\n\t\t- b\nElse:\n\t- c\n");
+        let doc = Document::load("Home:\n\t- a\n\t\t- b\nElse:\n\t- c");
         let q = Query::parse("*").expect("* parses");
         assert_eq!(q.run(&doc), vec![0, 1, 2, 3, 4]);
         assert_eq!(q.run_scoped_at(&doc, Some(0), 0), vec![0, 1, 2]);

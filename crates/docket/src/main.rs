@@ -44,6 +44,10 @@ struct Doc {
     loading: RefCell<bool>,
     /// Last contents read from or written to the attached file.
     synced_text: RefCell<String>,
+    /// The text an untitled window started from (welcome or
+    /// template); the close and open guards compare against it
+    /// because an untitled draft has no file to autosave into.
+    untitled_baseline: RefCell<Option<String>>,
     failed_save: RefCell<Option<PathBuf>>,
     save_status: gtk4::Box,
     save_error: gtk4::Label,
@@ -238,6 +242,7 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
         path: RefCell::new(None),
         loading: RefCell::new(true),
         synced_text: RefCell::new(String::new()),
+        untitled_baseline: RefCell::new(None),
         failed_save: RefCell::new(None),
         save_status,
         save_error,
@@ -266,12 +271,16 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
         #[strong]
         doc,
         move |_| {
-            if doc.failed_save.borrow().is_none() {
+            if doc.failed_save.borrow().is_none() && !untitled_is_dirty(&doc) {
                 return glib::Propagation::Proceed;
             }
             let closing = doc.clone();
             confirm_discard(&doc.window, move || {
                 clear_save_error(&closing);
+                // The user confirmed the discard, so the close must
+                // proceed: retire the untitled guard as well, or the
+                // second close request would prompt again (#24).
+                *closing.untitled_baseline.borrow_mut() = None;
                 closing.window.close();
             });
             glib::Propagation::Stop
@@ -704,10 +713,23 @@ fn wire_editing(doc: &Rc<Doc>) {
             }
             let text = doc.buffer.slice(&start, &end, false);
             doc.view.display().clipboard().set_text(&text);
-            let mut cut_start = start;
-            let mut cut_end = end;
-            doc.buffer
-                .delete_interactive(&mut cut_start, &mut cut_end, true);
+            // Delete exactly the visible runs, back-to-front so the
+            // stored offsets stay valid: hidden descendants never
+            // ride the clipboard and never leave the document (#23).
+            // The whole cut is one undo unit and one autosave.
+            let mut cuts = visible_ranges(&start, &end, &doc.folds.tag);
+            *doc.loading.borrow_mut() = true;
+            doc.buffer.begin_user_action();
+            while let Some((a, b)) = cuts.pop() {
+                let mut cut_start = doc.buffer.iter_at_offset(a);
+                let mut cut_end = doc.buffer.iter_at_offset(b);
+                doc.buffer
+                    .delete_interactive(&mut cut_start, &mut cut_end, true);
+            }
+            doc.buffer.end_user_action();
+            *doc.loading.borrow_mut() = false;
+            autosave(&doc);
+            refresh_folds(&doc);
         }
     ));
 
@@ -735,8 +757,8 @@ fn wire_editing(doc: &Rc<Doc>) {
                         }
                         // The separator newline joins the paste to
                         // the next line; at the document end it
-                        // would become a trailing newline, which the
-                        // format forbids.
+                        // would append a blank line the user did
+                        // not paste.
                         let at_end = caret >= doc.buffer.char_count() as usize;
                         if at_end {
                             doc.buffer.insert_at_cursor(&paste);
@@ -1158,6 +1180,23 @@ fn autosave(doc: &Rc<Doc>) {
 
 fn save_to(doc: &Rc<Doc>, path: &Path) {
     let text = buffer_text(doc);
+    // An external write may have landed since the last sync while the
+    // monitor callback has not run yet. Never replace foreign bytes
+    // from an ordinary save (#22): keep the draft and route through
+    // the failed-save path. An unreadable or vanished file falls
+    // through to `replace`, which keeps its own not-found behavior.
+    if doc.path.borrow().as_deref() == Some(path)
+        && let Ok(on_disk) = std::fs::read(path)
+        && on_disk != doc.synced_text.borrow().as_bytes()
+        && on_disk != text.as_bytes()
+    {
+        show_save_error(
+            doc,
+            path,
+            "The file changed on disk. Use Save As to keep your draft.",
+        );
+        return;
+    }
     if let Err(error) = save::replace(path, text.as_bytes()) {
         show_save_error(doc, path, &error.to_string());
         return;
@@ -1221,6 +1260,19 @@ fn confirm_discard(window: &ApplicationWindow, discard: impl FnOnce() + 'static)
         });
 }
 
+/// An untitled window holds unsaved work when its buffer drifted
+/// from the welcome or template text it started from (#24). Named
+/// documents never count: autosave and the failed-save guard own
+/// their protection.
+fn untitled_is_dirty(doc: &Rc<Doc>) -> bool {
+    doc.path.borrow().is_none()
+        && doc
+            .untitled_baseline
+            .borrow()
+            .as_ref()
+            .is_some_and(|base| *base != *buffer_text(doc))
+}
+
 /// Move the selected block up/down. Branch moves carry whole
 /// subtrees; returns false when the move is a no-op.
 fn move_selection(doc: &Rc<Doc>, text: &str, down: bool, branch: bool) -> bool {
@@ -1271,6 +1323,39 @@ fn visible_selection(
     (start, end)
 }
 
+/// The visible runs inside start..end as (start, end) char offsets,
+/// skipping everything the fold engine hides (#23). Offsets, not
+/// iters: a deletion invalidates iters, and the caller deletes
+/// back-to-front so earlier offsets stay valid.
+fn visible_ranges(
+    start: &gtk4::TextIter,
+    end: &gtk4::TextIter,
+    hidden: &gtk4::TextTag,
+) -> Vec<(i32, i32)> {
+    let mut ranges = Vec::new();
+    let mut cur = *start;
+    let mut run: Option<i32> = None;
+    loop {
+        if cur.offset() >= end.offset() {
+            if let Some(open) = run.take() {
+                ranges.push((open, end.offset()));
+            }
+            return ranges;
+        }
+        if cur.has_tag(hidden) {
+            if let Some(open) = run.take() {
+                ranges.push((open, cur.offset()));
+            }
+            cur.forward_char();
+            continue;
+        }
+        if run.is_none() {
+            run = Some(cur.offset());
+        }
+        cur.forward_char();
+    }
+}
+
 /// Fill the buffer from a file, watch it, and remember it in
 /// recents. Fold state restores from the sidecar keyed by content hash.
 fn load_file(doc: &Rc<Doc>, path: &Path) {
@@ -1288,6 +1373,8 @@ fn load_file(doc: &Rc<Doc>, path: &Path) {
 fn attach_file(doc: &Rc<Doc>, path: &Path, text: &str) {
     *doc.path.borrow_mut() = Some(path.to_path_buf());
     text.clone_into(&mut doc.synced_text.borrow_mut());
+    // The file now owns persistence; the untitled guard retires.
+    *doc.untitled_baseline.borrow_mut() = None;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1305,11 +1392,13 @@ fn attach_file(doc: &Rc<Doc>, path: &Path, text: &str) {
 /// The first-run document: an untitled buffer with the welcome text.
 /// It autosaves nowhere until the user names it.
 fn load_welcome(doc: &Rc<Doc>) {
+    let text = welcome::welcome();
     *doc.loading.borrow_mut() = true;
-    doc.buffer.set_text(&welcome::welcome());
+    doc.buffer.set_text(&text);
     *doc.loading.borrow_mut() = false;
     *doc.path.borrow_mut() = None;
     *doc.monitor.borrow_mut() = None;
+    *doc.untitled_baseline.borrow_mut() = Some(text);
     doc.window.set_title(Some("Welcome - Docket"));
     rebuild_sidebar(doc);
 }
@@ -1322,6 +1411,7 @@ fn load_untitled(doc: &Rc<Doc>, text: &str, name: &str) {
     *doc.loading.borrow_mut() = false;
     *doc.path.borrow_mut() = None;
     *doc.monitor.borrow_mut() = None;
+    *doc.untitled_baseline.borrow_mut() = Some(text.to_owned());
     doc.window.set_title(Some(&format!("{name} - Docket")));
     rebuild_sidebar(doc);
 }
@@ -1415,7 +1505,7 @@ fn wire_actions(app: &Application, window: &ApplicationWindow, doc: &Rc<Doc>) {
                         if let Ok(file) = result
                             && let Some(path) = file.path()
                         {
-                            if doc.failed_save.borrow().is_none() {
+                            if doc.failed_save.borrow().is_none() && !untitled_is_dirty(&doc) {
                                 load_file(&doc, &path);
                             } else {
                                 let opening = doc.clone();
