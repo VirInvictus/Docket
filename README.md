@@ -16,11 +16,12 @@ The design contract lives in [spec.md](spec.md); the work plan in
 
 ## Status
 
-v1.1.7 keeps a filtered list filtered while you edit, targets the
-right project when titles repeat, and archives mixed branches
-once; v1.1.6 made trailing blank lines survive every save, kept
-external edits safe from autosave, and stopped cut from erasing
-folded content. The full format, search, and date engine; a folding editor with the
+v1.2.0 adds next and previous project navigation, retires the
+layout probe from the shipped binary, and runs the display tests
+in CI; v1.1.7 kept a filtered list filtered while you edit and
+targeted the right project when titles repeat; v1.1.6 made
+trailing blank lines survive every save, kept external edits safe
+from autosave, and stopped cut from erasing folded content. The full format, search, and date engine; a folding editor with the
 complete fold-command cluster, structural editing (moves, Delete
 Items, Select Branch, Format As), and focus; live filtering with
 the full query language; a sidebar of projects, saved searches,
