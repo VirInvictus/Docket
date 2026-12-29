@@ -658,10 +658,22 @@ pub fn archive_done(text: &str) -> Option<(String, usize)> {
     let depth_of = |l: &str| l.chars().take_while(|&c| c == '\t').count();
 
     // Topmost done items: done items whose nearest shallower line is
-    // not itself done (a done child rides along inside its parent).
+    // not itself done (a done child rides along inside its parent),
+    // and that no earlier selection already carries: a completed
+    // descendant under an unfinished row inside a moved subtree must
+    // not become a second archive root (#27).
     let mut moved: Vec<usize> = Vec::new();
     for i in 0..lines.len() {
         if !has_done(lines[i]) {
+            continue;
+        }
+        // Only the last pushed root can span this line: roots are
+        // disjoint and ascend with the scan, so checking the whole
+        // list would be quadratic on done-heavy documents.
+        if moved
+            .last()
+            .is_some_and(|&root| subtree_end(text, root) >= i)
+        {
             continue;
         }
         let nearest_shallower = (0..i)
@@ -936,6 +948,19 @@ mod tests {
     #[test]
     fn archive_with_nothing_done_is_none() {
         assert!(archive_done("P:\n\t- a\n").is_none());
+    }
+
+    #[test]
+    fn archive_moves_a_completed_descendant_once() {
+        // A done leaf under an unfinished note inside a moved
+        // subtree rides along; it never becomes a second archive
+        // root, and repeating the action changes nothing (#27).
+        let src = "Active:\n\t- finished @done\n\t\tNote\n\t\t\t- child @done";
+        let (once, _sel) = archive_done(src).unwrap();
+        assert_eq!(once.matches("- child @done").count(), 1);
+        assert!(once.contains("Archive:\n\t- finished @done"));
+        let (twice, _) = archive_done(&once).unwrap();
+        assert_eq!(twice, once);
     }
 
     #[test]

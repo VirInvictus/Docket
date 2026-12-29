@@ -2,6 +2,38 @@
 
 Newest first.
 
+## v1.1.7 (2026-12-28)
+
+- Editing a filtered list keeps the query ruling visibility. Every
+  refresh, fold command, structural edit, and clean external
+  reload routes through one visibility pass: matches recalculate
+  from the updated text, unrelated rows stay hidden, and clearing
+  the search restores the previously folded view (#25).
+- Focus targets the project you picked, not the first project with
+  the same title. Focus identity carries the line's occurrence
+  ordinal, so identical headers keep distinct scopes through edits
+  above them, and a deleted target drops the scope (#26).
+- Focus In and Focus Out run one command each: the editor key
+  controller and the menu actions share the same transition code,
+  so future focus fixes land once (#34).
+- Archive Done moves a completed branch once. A done descendant
+  under an unfinished note inside a moved subtree rides along
+  instead of becoming a second archive root, and repeating the
+  action changes nothing (#27).
+- Regex searches keep the negative shorthand classes pointing the
+  right way: `\D`, `\W`, and `\S` match the complement of their
+  lowercase forms, bare and bracketed, in default and
+  case-sensitive mode. The pattern compiles verbatim and
+  case-insensitive matching folds inside the engine, in scalar and
+  list comparisons alike (#36).
+- Numeric inequality treats a nonnumeric tag value as an
+  unparseable value, which compares false, instead of matching it
+  under inequality (#37).
+- The sidebar's project census walks large outlines in linear
+  time: effective blank depths resolve in one reverse pass and
+  ancestor eligibility climbs a stack in one forward pass, with
+  the census API and the GTK callers unchanged (#28).
+
 ## v1.1.6 (2026-12-28)
 
 - Trailing blank items survive every round trip. A final newline

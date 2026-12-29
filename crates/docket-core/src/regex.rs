@@ -75,12 +75,23 @@ impl Regex {
     }
 
     /// Unanchored search: does the pattern match anywhere? A search
-    /// that exhausts the step budget fails closed.
-    pub fn is_match(&self, text: &str) -> bool {
+    /// that exhausts the step budget fails closed. Case-insensitive
+    /// mode folds literal and range comparisons; the operator
+    /// escapes (`\D`, `\W`, `\S`) are already their own complements
+    /// and never fold (#36).
+    pub fn is_match(&self, text: &str, case_insensitive: bool) -> bool {
         let chars: Vec<char> = text.chars().collect();
         let budget = std::cell::Cell::new(STEP_BUDGET);
-        let matched =
-            (0..=chars.len()).any(|start| match_node(&self.ast, &chars, start, &|_| true, &budget));
+        let matched = (0..=chars.len()).any(|start| {
+            match_node(
+                &self.ast,
+                &chars,
+                start,
+                case_insensitive,
+                &|_| true,
+                &budget,
+            )
+        });
         matched && budget.get() > 0
     }
 }
@@ -237,11 +248,15 @@ impl Parser<'_> {
                 let c = self.bump().ok_or(RegexError)?;
                 Ok(match c {
                     'd' => class_of(ClassItem::Digit, false),
-                    'D' => class_of(ClassItem::NotDigit, true),
+                    // The uppercase shorthands are the negated class
+                    // of the plain item: a NotDigit item inside a
+                    // negated class would invert twice and match
+                    // digits (#36).
+                    'D' => class_of(ClassItem::Digit, true),
                     'w' => class_of(ClassItem::Word, false),
-                    'W' => class_of(ClassItem::NotWord, true),
+                    'W' => class_of(ClassItem::Word, true),
                     's' => class_of(ClassItem::Space, false),
-                    'S' => class_of(ClassItem::NotSpace, true),
+                    'S' => class_of(ClassItem::Space, true),
                     'n' => Ast::Char('\n'),
                     'r' => Ast::Char('\r'),
                     't' => Ast::Char('\t'),
@@ -302,13 +317,37 @@ fn class_of(item: ClassItem, neg: bool) -> Ast {
     }
 }
 
-fn class_has(class: &Ast, c: char) -> bool {
+/// Case-insensitive char equality: Unicode lowercase folding.
+/// A full fold can expand to several chars (U+0130 folds to "i"
+/// plus a combining dot); matching char by char, such a char
+/// compares by its leading fold char, the old pre-lowered-text
+/// behavior for single-char literals.
+fn chars_eq(a: char, b: char, ci: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if !ci {
+        return false;
+    }
+    let fa: Vec<char> = a.to_lowercase().collect();
+    let fb: Vec<char> = b.to_lowercase().collect();
+    match (fa.as_slice(), fb.as_slice()) {
+        ([x], [y]) => x == y,
+        _ => fa.first() == fb.first(),
+    }
+}
+
+fn class_has(class: &Ast, c: char, ci: bool) -> bool {
     let Ast::Class { neg, items } = class else {
         return false;
     };
     let hit = items.iter().any(|item| match item {
-        ClassItem::Char(x) => *x == c,
-        ClassItem::Range(lo, hi) => *lo <= c && c <= *hi,
+        ClassItem::Char(x) => chars_eq(*x, c, ci),
+        ClassItem::Range(lo, hi) => {
+            let in_range = |x: char| *lo <= x && x <= *hi;
+            in_range(c)
+                || (ci && (in_range(c.to_ascii_lowercase()) || in_range(c.to_ascii_uppercase())))
+        }
         ClassItem::Digit => c.is_ascii_digit(),
         ClassItem::NotDigit => !c.is_ascii_digit(),
         ClassItem::Word => c.is_alphanumeric() || c == '_',
@@ -323,6 +362,7 @@ fn match_node(
     node: &Ast,
     chars: &[char],
     pos: usize,
+    ci: bool,
     k: &dyn Fn(usize) -> bool,
     budget: &std::cell::Cell<u64>,
 ) -> bool {
@@ -334,21 +374,21 @@ fn match_node(
     }
     budget.set(left - 1);
     match node {
-        Ast::Char(c) => chars.get(pos) == Some(c) && k(pos + 1),
+        Ast::Char(c) => chars.get(pos).is_some_and(|&x| chars_eq(x, *c, ci)) && k(pos + 1),
         Ast::Any => pos < chars.len() && chars[pos] != '\n' && k(pos + 1),
-        Ast::Class { .. } => pos < chars.len() && class_has(node, chars[pos]) && k(pos + 1),
+        Ast::Class { .. } => pos < chars.len() && class_has(node, chars[pos], ci) && k(pos + 1),
         Ast::Start => pos == 0 && k(pos),
         Ast::End => pos == chars.len() && k(pos),
-        Ast::Concat(nodes) => match_seq(nodes, chars, pos, k, budget),
+        Ast::Concat(nodes) => match_seq(nodes, chars, pos, ci, k, budget),
         Ast::Alt(branches) => branches
             .iter()
-            .any(|b| match_node(b, chars, pos, k, budget)),
+            .any(|b| match_node(b, chars, pos, ci, k, budget)),
         Ast::Repeat {
             node,
             min,
             max,
             lazy,
-        } => rep(node, chars, pos, 0, *min, *max, *lazy, k, budget),
+        } => rep(node, chars, pos, ci, 0, *min, *max, *lazy, k, budget),
     }
 }
 
@@ -356,6 +396,7 @@ fn match_seq(
     nodes: &[Ast],
     chars: &[char],
     pos: usize,
+    ci: bool,
     k: &dyn Fn(usize) -> bool,
     budget: &std::cell::Cell<u64>,
 ) -> bool {
@@ -365,7 +406,8 @@ fn match_seq(
             first,
             chars,
             pos,
-            &|p| match_seq(rest, chars, p, k, budget),
+            ci,
+            &|p| match_seq(rest, chars, p, ci, k, budget),
             budget,
         ),
     }
@@ -376,6 +418,7 @@ fn rep(
     node: &Ast,
     chars: &[char],
     pos: usize,
+    ci: bool,
     count: u32,
     min: u32,
     max: Option<u32>,
@@ -390,10 +433,11 @@ fn rep(
                 node,
                 chars,
                 pos,
+                ci,
                 &|p| {
                     // Zero-width progress guard: stop a repetition
                     // that matched nothing, once the minimum is met.
-                    p != pos && rep(node, chars, p, count + 1, min, max, lazy, k, budget)
+                    p != pos && rep(node, chars, p, ci, count + 1, min, max, lazy, k, budget)
                 },
                 budget,
             )
@@ -412,7 +456,35 @@ mod tests {
     use super::Regex;
 
     fn m(pattern: &str, text: &str) -> bool {
-        Regex::new(pattern).unwrap().is_match(text)
+        Regex::new(pattern).unwrap().is_match(text, false)
+    }
+
+    fn mi(pattern: &str, text: &str) -> bool {
+        Regex::new(pattern).unwrap().is_match(text, true)
+    }
+
+    #[test]
+    fn uppercase_shorthands_are_the_complements() {
+        // Outside brackets and in, the uppercase shorthands match
+        // the complement of their lowercase counterparts (#36).
+        assert!(m("^\\D+$", "abc"));
+        assert!(!m("^\\D+$", "a1c"));
+        assert!(m("^[\\D]+$", "abc"));
+        assert!(m("\\W", "!"));
+        assert!(m("^[\\W]+$", "!?"));
+        assert!(m("\\S", "a b"));
+        assert!(!m("^\\S+$", "a b"));
+    }
+
+    #[test]
+    fn case_insensitive_matching_folds_but_keeps_escapes() {
+        assert!(mi("abc", "ABC"));
+        assert!(mi("A.c", "xabc"));
+        assert!(mi("[a-c]x", "BX"));
+        // Escapes keep their meaning under folding.
+        assert!(mi("\\d", "7"));
+        assert!(!mi("\\D", "7"));
+        assert!(mi("\\D", "a"));
     }
 
     #[test]

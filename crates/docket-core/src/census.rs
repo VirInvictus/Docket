@@ -75,58 +75,47 @@ fn is_blank(line: &str) -> bool {
 pub fn project_rows(text: &str) -> Vec<ProjectRow> {
     use crate::item::ItemKind;
     let lines: Vec<&str> = text.split('\n').collect();
-    // Effective depths: a blank line adopts the next non-empty line's
-    // depth (the document model's rule), so a separator between a
-    // parent and its child is a sibling, not a broken ancestor chain.
-    // Trailing blanks sit at top level.
-    let depths: Vec<usize> = (0..lines.len())
-        .map(|i| {
-            if is_blank(lines[i]) {
-                lines[i + 1..]
-                    .iter()
-                    .find(|l| !is_blank(l))
-                    .map_or(0, |l| depth(l))
-            } else {
-                depth(lines[i])
-            }
-        })
-        .collect();
+    // Effective depths in one reverse pass: a blank line adopts the
+    // next non-empty line's depth (the document model's rule), so a
+    // separator between a parent and its child is a sibling, not a
+    // broken ancestor chain. Trailing blanks sit at top level.
+    let mut depths = vec![0usize; lines.len()];
+    let mut next_depth = 0usize;
+    for i in (0..lines.len()).rev() {
+        if is_blank(lines[i]) {
+            depths[i] = next_depth;
+        } else {
+            depths[i] = depth(lines[i]);
+            next_depth = depths[i];
+        }
+    }
     let mut out = Vec::new();
     let mut stack: Vec<usize> = Vec::new(); // levels of listed projects
+    // The ancestor chain as a monotonic stack of (depth, project?):
+    // after popping entries at or past the current depth it holds
+    // exactly the nearest preceding line at each strictly shallower
+    // depth, which is the chain the document model's parenting walks
+    // (#28: the per-project reverse scan was quadratic).
+    let mut chain: Vec<(usize, bool)> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let depth = depths[i];
         let content = line.trim_start_matches('\t');
         let is_project = crate::classify::kind(content) == ItemKind::Project;
+        while chain.last().is_some_and(|&(d, _)| d >= depth) {
+            chain.pop();
+        }
+        let ancestors_all_projects = chain.iter().all(|&(_, p)| p);
         if !is_project {
             // A non-project item still occupies a depth slot; pop the
             // stack back to this item's depth so sibling structure
             // stays right.
             stack.retain(|&d| d < depth);
+            chain.push((depth, false));
             continue;
-        }
-        // Ancestors must all be projects: climb the true ancestor
-        // chain, checking only the strictly shallower steps and
-        // tracking how far up the chain has climbed, so a sibling
-        // item parked at an intermediate depth (an uncle) is never
-        // mistaken for an ancestor.
-        let mut ancestors_all_projects = true;
-        let mut cur_depth = depth;
-        for prev in (0..i).rev() {
-            let pd = depths[prev];
-            if pd < cur_depth {
-                if crate::classify::kind(lines[prev].trim_start_matches('\t')) != ItemKind::Project
-                {
-                    ancestors_all_projects = false;
-                    break;
-                }
-                cur_depth = pd;
-                if cur_depth == 0 {
-                    break;
-                }
-            }
         }
         if !ancestors_all_projects {
             stack.retain(|&d| d < depth);
+            chain.push((depth, true));
             continue;
         }
         while stack.last().is_some_and(|&d| d >= depth) {
@@ -134,6 +123,7 @@ pub fn project_rows(text: &str) -> Vec<ProjectRow> {
         }
         let level = stack.len();
         stack.push(depth);
+        chain.push((depth, true));
         // Display name: content minus trailing tag run, colon kept.
         let name = crate::classify::content(content).to_string();
         out.push(ProjectRow {
@@ -316,6 +306,31 @@ mod tests {
         assert_eq!(rows[1].level, 1);
         assert_eq!(rows[2].name, "Work:");
         assert_eq!(rows[2].level, 1);
+    }
+
+    #[test]
+    fn large_flat_outlines_list_every_project() {
+        // 16k consecutive top-level projects: every row lists at
+        // level 0, in order, and the census stays linear (#28).
+        let text: String = (0..16_000).map(|i| format!("P{i}:\n")).collect();
+        let rows = project_rows(&text);
+        assert_eq!(rows.len(), 16_000);
+        assert!(rows.iter().all(|r| r.level == 0));
+        assert!(rows.windows(2).all(|w| w[0].line + 1 == w[1].line));
+    }
+
+    #[test]
+    fn long_blank_runs_keep_the_surrounding_projects() {
+        // A 16k blank run between two projects: the blanks adopt the
+        // child's depth, the chain stays intact, both projects list.
+        let mut text = String::from("A:\n");
+        text.push_str(&"\n".repeat(16_000));
+        text.push_str("\t- child\nB:\n");
+        let rows = project_rows(&text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "A:");
+        assert_eq!(rows[1].name, "B:");
+        assert_eq!(rows[1].level, 0);
     }
 
     #[test]

@@ -402,7 +402,15 @@ fn coerce(s: &str, mods: &str, now: i64) -> Option<Coerced> {
         return dates::parse(s, now).map(|d| Coerced::Date(d.0));
     }
     if mods.contains('n') {
-        return Some(Coerced::Num(js_parse_float(s)));
+        // A value with no numeric prefix parses as NaN, which is an
+        // unparseable value, not a number: failed coercion compares
+        // false (#37), including under inequality.
+        let n = js_parse_float(s);
+        return if n.is_nan() {
+            None
+        } else {
+            Some(Coerced::Num(n))
+        };
     }
     if mods.contains('s') {
         return Some(Coerced::Str(s.to_string()));
@@ -454,6 +462,13 @@ fn apply_rel(left: String, right: String, rel: Rel, mods: &str, now: i64) -> boo
     if rel == Rel::Like {
         return false;
     }
+    // `matches` is a string relation: the pattern must reach the
+    // engine verbatim, so it bypasses the case-lowering coercion
+    // (the engine folds case itself) (#36). Date and numeric
+    // coercion make every comparison false, as before.
+    if rel == Rel::Matches && !mods.contains('l') && !mods.contains('d') && !mods.contains('n') {
+        return regex_match(&left, &right, mods);
+    }
     if mods.contains('l') {
         // List compare: both sides split on commas and normalize by
         // the case modifier; contains becomes membership, equality
@@ -478,9 +493,11 @@ fn apply_rel(left: String, right: String, rel: Rel, mods: &str, now: i64) -> boo
             Rel::Contains => rs.iter().any(|r| ls.iter().any(|l| l == r)),
             Rel::Beginswith => ls.iter().any(|l| rs.iter().any(|r| l.starts_with(r))),
             Rel::Endswith => ls.iter().any(|l| rs.iter().any(|r| l.ends_with(r))),
-            Rel::Matches => ls
-                .iter()
-                .any(|l| rs.iter().any(|r| regex_match(l, r, &without_l))),
+            // Regex elements stay raw: the engine folds case itself
+            // and must see the operator escapes verbatim (#36).
+            Rel::Matches => left
+                .split(',')
+                .any(|l| right.split(',').any(|r| regex_match(l, r, &without_l))),
             Rel::Like => false,
             Rel::Lt | Rel::Le | Rel::Gt | Rel::Ge => ls.iter().any(|l| {
                 rs.iter()
@@ -532,16 +549,14 @@ fn apply_rel(left: String, right: String, rel: Rel, mods: &str, now: i64) -> boo
 }
 
 /// `matches` with the failure semantics: an invalid pattern matches
-/// nothing. Case handling rides the default `[i]` coercion.
+/// nothing. The pattern compiles verbatim so operator escapes
+/// survive; case-insensitive matching folds inside the engine, both
+/// scalar and list (#36).
 fn regex_match(text: &str, pattern: &str, mods: &str) -> bool {
-    let (t, p) = if mods.contains('s') {
-        (text.to_string(), pattern.to_string())
-    } else {
-        (text.to_lowercase(), pattern.to_lowercase())
-    };
-    crate::regex::Regex::new(&p)
+    let ci = !mods.contains('s');
+    crate::regex::Regex::new(pattern)
         .ok()
-        .is_some_and(|re| re.is_match(&t))
+        .is_some_and(|re| re.is_match(text, ci))
 }
 
 fn apply_slice(items: Vec<usize>, slice: &Slice) -> Vec<usize> {
@@ -646,6 +661,34 @@ mod tests {
         assert_eq!(run("project", &d), vec![0]);
         assert_eq!(run("@type = task", &d), vec![1]);
         assert_eq!(run("@id = 2", &d), vec![2]);
+    }
+
+    #[test]
+    fn numeric_inequality_excludes_unparseable_values() {
+        let d = doc("- good @rank(01)\n- invalid @rank(unknown)\n- absent\n");
+        // A nonnumeric tag value is an unparseable value: it compares
+        // false, including under inequality (#37).
+        assert_eq!(run("@rank !=[n] 1", &d), Vec::<usize>::new());
+        assert_eq!(run("@rank !=[n] 2", &d), vec![0]);
+        assert_eq!(run("@rank =[n] 1", &d), vec![0]);
+        // An unparseable right-hand operand compares false as well.
+        assert_eq!(run("@rank =[n] unknown", &d), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn negated_regex_shorthands_keep_their_meaning() {
+        let d = doc("abc\n123\n");
+        // The uppercase shorthands match the complement, in default
+        // and case-sensitive mode alike, bare and bracketed (#36).
+        assert_eq!(run("matches \"^\\D+$\"", &d), vec![0]);
+        assert_eq!(run("matches[s] \"^\\D+$\"", &d), vec![0]);
+        assert_eq!(run("matches \"^\\d+$\"", &d), vec![1]);
+        assert_eq!(run("matches \"^[\\D]+$\"", &d), vec![0]);
+        assert_eq!(run("matches[s] \"^[\\D]+$\"", &d), vec![0]);
+        // Case-insensitive literals still fold, case-sensitive still
+        // exact.
+        assert_eq!(run("matches \"ABC\"", &d), vec![0]);
+        assert_eq!(run("matches[s] \"ABC\"", &d), Vec::<usize>::new());
     }
 
     #[test]
