@@ -32,7 +32,25 @@ the roadmap.
 
 ## Installing
 
-A Flatpak manifest targeting the GNOME 50 runtime ships in `data/`:
+Release builds ship from [GitHub Releases](https://github.com/VirInvictus/Docket/releases)
+as an x86_64 `tar.zst` carrying the installed-prefix tree
+(`usr/bin/docket`, the launcher, metadata, and icons). The binary
+is built on current Fedora, so the host needs GLIBC 2.39 or
+newer and the GTK 4 and GtkSourceView 5 runtime libraries
+(`gtk4` and `gtksourceview5` on Fedora; `libgtk-4-1` and
+`libgtksourceview-5-0` on Debian-family; the `-dev` packages are
+only for building from source):
+
+```sh
+sudo tar --zstd -xf docket-vX.Y.Z-x86_64.tar.zst -C /
+docket
+```
+
+To install without root, extract anywhere and run the `docket`
+binary inside the unpacked tree, or copy its `usr/` over
+`~/.local/`. A Flatpak manifest targeting the GNOME 50 runtime
+ships in `data/` (the sandbox carries its own runtime, so the
+Flatpak has no host-library requirements):
 
 ```sh
 flatpak-builder --user --install --force-clean build-dir \
@@ -46,10 +64,19 @@ Rust (edition 2024) with GTK 4 and GtkSourceView 5:
 
 ```sh
 cargo build --release
+./target/release/docket
 ```
 
 System packages: `libgtk-4-dev` and `libgtksourceview-5-dev` (names
 vary by distribution).
+
+## Your first list
+
+Launch `docket` and type a few lines: a project is a line ending
+in `:`, and tasks start with `- `. Save the list with Save As
+(Ctrl+Shift+S) to name it, for example
+`~/Documents/todo.taskpaper`; Docket autosaves from then on.
+Reopen it later by passing the path: `docket ~/Documents/todo.taskpaper`.
 
 ## Format compatibility
 

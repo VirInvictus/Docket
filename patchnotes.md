@@ -2,6 +2,30 @@
 
 Newest first.
 
+## v1.2.0 (2026-12-28)
+
+- Next and Previous project jump between visible headers in
+  document order (Ctrl+Down and Ctrl+Up, with menu entries in the
+  Outline section). Headers hidden by a fold or the active view
+  are skipped, both ends are no-ops, and the jump is view-only:
+  the search, folds, and the file bytes never change (#33).
+- The development-only layout probe left the shipped binary:
+  launching with its old environment variable is inert, and the
+  row-count assertion moved into the display-dependent test lane
+  (#35).
+- The display-required desktop tests run in CI on a headless
+  Weston session, one process per test, against synthetic XDG
+  paths; the headless suite stays untouched (#38).
+- The lockfile's four yanked crates refreshed to the newest
+  compatible releases (field-offset 0.3.8, pin-project-lite
+  0.2.19, serde 1.0.230), with the Flatpak offline source list
+  regenerated at the same revision (#39).
+- The roadmap collapsed to shipped records plus open work, the
+  spec's view-state section names what is actually persisted, the
+  README gained a release-download path and a first-list example,
+  and the release history marks v1.1.3 as an unpublished bump
+  carried by v1.1.4 (#29, #30, #31, #32).
+
 ## v1.1.7 (2026-12-28)
 
 - Editing a filtered list keeps the query ruling visibility. Every
@@ -72,6 +96,10 @@ Newest first.
   both versions (#13).
 
 ## v1.1.3 (2026-11-20)
+
+(This version was never tagged or published: the change below
+landed on main as a version-bump commit, and v1.1.4 is the
+published release that carries it.)
 
 - vir-gtk lock moved 1.4.3 → 1.5.0 (`d37ef6e`): the shared base
   sheet's checked/active default went quiet (upstream issue #1; state
