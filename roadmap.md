@@ -59,6 +59,7 @@ fixture, query, and expected item ids as data.
 - [x] Slicing: `[n]`, `[n:m]`, `[n:]`, `[:m]`, negative indices,
       clamping, exclusive ends
 - [x] Reject dates outside the millisecond timeline without interrupting a query (v1.1.5, #12)
+- [x] Negated regex shorthands and numeric inequality follow the spec's failure semantics (v1.1.7, #36, #37)
 - [x] Failure semantics: missing or unparseable values compare
       false rather than erroring; an invalid regex matches nothing;
       a parse failure reports the error and yields empty results
@@ -153,6 +154,8 @@ fixture, query, and expected item ids as data.
 - [x] Searchbar: hidden while empty, live filtering with the full
       query language, syntax errors surfaced via the error style,
       Escape cancels and clears
+- [x] Edits keep the active filter's visibility and clear it
+      honestly (v1.1.7, #25)
 - [x] Results: matching items with their ancestor chains stay
       visible, everything else hides; dimmed markers on partially
       shown ancestors
@@ -163,8 +166,10 @@ fixture, query, and expected item ids as data.
       children, include/exclude via ~/.config/docket/
       tags.taskpaper); clicking a tag or tag value filters, a
       project click scopes
+- [x] The project census scales linearly on large outlines (v1.1.7, #28)
 - [x] Archive done: find-or-create `Archive:`, topmost done items
       move with descendants riding along (Ctrl+Shift+A)
+- [x] Archive Done moves each completed branch once (v1.1.7, #27)
 - [ ] Tag completion in the editor (the searchbar half shipped:
       inline completion from the document census)
 
@@ -203,6 +208,8 @@ search surface; Ctrl+F stays reserved).
       Branch, Format As type conversion
 - [x] Focus keys: Focus In/Out (Ctrl+Alt+Left/Right) and Go Home
       (Ctrl+Shift+H)
+- [x] Focus identity survives same-titled projects, one command per
+      transition (v1.1.7, #26, #34)
 - [x] New-list action and a menu surface for the command set
 - [x] New from Template opens each bundled template in a new window (v1.1.5, #11)
 - [x] 1.0 pass: spec-compliance review, patchnotes, tagged release

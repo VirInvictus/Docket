@@ -55,10 +55,12 @@ struct Doc {
     folds: Rc<fold::FoldEngine>,
     renderer: fold::FoldGutterRenderer,
     /// The active filter (parsed query plus its source text) and the
-    /// focused project, stored as the project line's content hash so
-    /// edits above it do not strand the scope.
+    /// focused project's identity: the project line's content hash
+    /// plus its occurrence ordinal among same-titled lines, so edits
+    /// above it do not strand the scope and same-titled projects
+    /// keep distinct identities (#26).
     filter: Rc<RefCell<Option<(docket_core::query::Query, String)>>>,
-    focus: Rc<RefCell<Option<u64>>>,
+    focus: Rc<RefCell<Option<(u64, usize)>>>,
     search_entry: gtk4::SearchEntry,
     search_bar: gtk4::SearchBar,
     sidebar: sidebar::Sidebar,
@@ -233,7 +235,7 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
 
     let filter: Rc<RefCell<Option<(docket_core::query::Query, String)>>> =
         Rc::new(RefCell::new(None));
-    let focus: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(None));
+    let focus: Rc<RefCell<Option<(u64, usize)>>> = Rc::new(RefCell::new(None));
 
     let doc = Rc::new(Doc {
         window: window.clone(),
@@ -389,7 +391,7 @@ fn wire_folds(doc: &Rc<Doc>) {
         let doc_hash_text = buffer_text(&doc_for_click).to_string();
         let key = fold::hash_hex(fold::content_hash(&doc_hash_text));
         sidecar::store(&key, &engine.folded_hashes());
-        refresh_folds(&doc_for_click);
+        update_visibility(&doc_for_click);
     }));
 
     doc.buffer.connect_changed(glib::clone!(
@@ -397,7 +399,9 @@ fn wire_folds(doc: &Rc<Doc>) {
         doc,
         move |_| {
             if !*doc.loading.borrow() {
-                refresh_folds(&doc);
+                // The shared visibility pass: an active search or
+                // focus keeps ruling what is visible (#25).
+                update_visibility(&doc);
             }
         }
     ));
@@ -614,22 +618,13 @@ fn wire_editing(doc: &Rc<Doc>) {
                     return glib::Propagation::Stop;
                 }
                 Key::Right if ctrl && alt && !shift => {
-                    // Focus In: the caret's nearest enclosing project.
-                    let caret_line = current_line(&doc_for_key, caret);
-                    if let Some(p) = docket_core::fold::enclosing_project(&text, caret_line) {
-                        *doc_for_key.focus.borrow_mut() =
-                            Some(fold::content_hash(line_content(&text, p)));
-                        apply_focus(&doc_for_key);
-                    }
+                    // Focus In: the same command the menu action runs.
+                    cmd_focus_in(&doc_for_key);
                     return glib::Propagation::Stop;
                 }
                 Key::Left if ctrl && alt && !shift => {
-                    // Focus Out: pop to the parent project, or home.
-                    let scoped = focused_line(&doc_for_key);
-                    let parent = scoped.and_then(|l| docket_core::fold::parent_project(&text, l));
-                    *doc_for_key.focus.borrow_mut() =
-                        parent.map(|p| fold::content_hash(line_content(&text, p)));
-                    apply_focus(&doc_for_key);
+                    // Focus Out: the same command the menu action runs.
+                    cmd_focus_out(&doc_for_key);
                     return glib::Propagation::Stop;
                 }
                 Key::h | Key::H if ctrl && shift && !alt => {
@@ -729,7 +724,7 @@ fn wire_editing(doc: &Rc<Doc>) {
             doc.buffer.end_user_action();
             *doc.loading.borrow_mut() = false;
             autosave(&doc);
-            refresh_folds(&doc);
+            update_visibility(&doc);
         }
     ));
 
@@ -801,7 +796,7 @@ fn tag_query_at(content: &str, off: usize, content_off: usize) -> Option<String>
 
 /// Apply a fold command: fold the first list's header lines and
 /// unfold the second's (the By Level commands set both sides),
-/// persist to the sidecar, refresh.
+/// persist to the sidecar, refresh visibility.
 fn apply_fold_command(doc: &Rc<Doc>, fold: &[usize], unfold: &[usize]) {
     let text = buffer_text(doc).to_string();
     let hashes = |ls: &[usize]| {
@@ -813,7 +808,7 @@ fn apply_fold_command(doc: &Rc<Doc>, fold: &[usize], unfold: &[usize]) {
     doc.folds.unfold_lines(&hashes(unfold));
     let key = fold::hash_hex(fold::content_hash(&text));
     sidecar::store(&key, &doc.folds.folded_hashes());
-    refresh_folds(doc);
+    update_visibility(doc);
 }
 
 /// The fold keyboard cluster, mirroring the reference's Outline
@@ -1052,7 +1047,7 @@ fn cmd_focus_in(doc: &Rc<Doc>) {
     let caret = doc.buffer.cursor_position().max(0) as usize;
     let caret_line = current_line(doc, caret);
     if let Some(p) = docket_core::fold::enclosing_project(&text, caret_line) {
-        *doc.focus.borrow_mut() = Some(fold::content_hash(line_content(&text, p)));
+        *doc.focus.borrow_mut() = Some(line_focus(&text, p));
         apply_focus(doc);
     }
 }
@@ -1061,17 +1056,13 @@ fn cmd_focus_out(doc: &Rc<Doc>) {
     let text = buffer_text(doc).to_string();
     let scoped = focused_line(doc);
     let parent = scoped.and_then(|l| docket_core::fold::parent_project(&text, l));
-    *doc.focus.borrow_mut() = parent.map(|p| fold::content_hash(line_content(&text, p)));
+    *doc.focus.borrow_mut() = parent.map(|p| line_focus(&text, p));
     apply_focus(doc);
 }
 
 fn cmd_go_home(doc: &Rc<Doc>) {
     *doc.focus.borrow_mut() = None;
-    if doc.filter.borrow().is_some() {
-        apply_filter(doc);
-    } else {
-        refresh_folds(doc);
-    }
+    update_visibility(doc);
 }
 
 /// The depth of the next visible line after the caret's line, per
@@ -1162,7 +1153,7 @@ fn replace_document(doc: &Rc<Doc>, new_text: String) {
     *doc.loading.borrow_mut() = false;
     doc.buffer.end_user_action();
     autosave(doc);
-    refresh_folds(doc);
+    update_visibility(doc);
 }
 
 /// Write the buffer to the document's file. The changed handler
@@ -1474,6 +1465,9 @@ fn watch(doc: &Rc<Doc>, path: &Path) {
                     &doc.buffer.iter_at_offset(cursor),
                     &doc.buffer.iter_at_offset(upper),
                 );
+                // The reload replaced the buffer wholesale: rederive
+                // folds and reapply any active search or focus (#25).
+                update_visibility(&doc);
             }
         ));
     }
@@ -1753,7 +1747,7 @@ fn wire_search(doc: &Rc<Doc>, entry: &gtk4::SearchEntry, bar: &gtk4::SearchBar) 
             if trimmed.is_empty() {
                 *doc.filter.borrow_mut() = None;
                 entry.remove_css_class("error");
-                refresh_folds(&doc);
+                update_visibility(&doc);
                 rebuild_sidebar(&doc);
                 return;
             }
@@ -1802,7 +1796,7 @@ fn wire_search(doc: &Rc<Doc>, entry: &gtk4::SearchEntry, bar: &gtk4::SearchBar) 
             entry.set_text("");
             *doc.filter.borrow_mut() = None;
             bar.set_search_mode(false);
-            refresh_folds(&doc);
+            update_visibility(&doc);
             rebuild_sidebar(&doc);
         }
     ));
@@ -1844,6 +1838,19 @@ fn apply_filter(doc: &Rc<Doc>) {
     apply_query(doc, &query, scope);
 }
 
+/// The single visibility entry (#25): every programmatic or
+/// interactive refresh routes here, so an active search or focus
+/// keeps ruling what is visible and a fold refresh never wipes
+/// them. Clearing the search lands here too and restores the
+/// folded view when no scope remains.
+fn update_visibility(doc: &Rc<Doc>) {
+    if doc.filter.borrow().is_some() {
+        apply_filter(doc);
+    } else {
+        apply_focus(doc);
+    }
+}
+
 /// Recompute visibility after a focus change without a searchbar
 /// filter: the focused subtree stays, everything else hides. With
 /// no focus the document shows whole. The match-all is the bare
@@ -1862,14 +1869,35 @@ fn apply_focus(doc: &Rc<Doc>) {
 }
 
 /// The focused project's current line, resolved from its stored
-/// content hash so edits above it do not strand the scope.
+/// identity (content hash plus occurrence ordinal, #26) so edits
+/// above it do not strand the scope and a same-titled earlier
+/// project never steals the focus. None once the occurrences no
+/// longer reach the stored ordinal: the target is gone.
 fn focused_line(doc: &Rc<Doc>) -> Option<usize> {
-    let hash = (*doc.focus.borrow())?;
+    let (hash, ordinal) = (*doc.focus.borrow())?;
     let text = buffer_text(doc);
-    text.split('\n')
-        .enumerate()
-        .find(|(_, line)| fold::content_hash(line.trim_start_matches('\t')) == hash)
-        .map(|(i, _)| i)
+    let mut seen = 0usize;
+    for (i, line) in text.split('\n').enumerate() {
+        if fold::content_hash(line.trim_start_matches('\t')) == hash {
+            if seen == ordinal {
+                return Some(i);
+            }
+            seen += 1;
+        }
+    }
+    None
+}
+
+/// The focus identity of a line: its content hash and how many
+/// earlier lines carry the same content.
+fn line_focus(text: &str, line: usize) -> (u64, usize) {
+    let hash = fold::content_hash(line_content(text, line));
+    let ordinal = text
+        .split('\n')
+        .take(line)
+        .filter(|l| fold::content_hash(l.trim_start_matches('\t')) == hash)
+        .count();
+    (hash, ordinal)
 }
 
 /// The item content of one line, tabs stripped.
@@ -2023,13 +2051,14 @@ fn wire_sidebar(doc: &Rc<Doc>, sidebar: &sidebar::Sidebar) {
                 *doc_cb.filter.borrow_mut() = None;
                 entry.set_text("");
                 bar.set_search_mode(false);
-                refresh_folds(&doc_cb);
+                update_visibility(&doc_cb);
             }
             sidebar::RowKind::Project { line } => {
                 // A project click focuses: the subtree stays,
                 // everything else hides (reference sidebar behavior).
+                // The click's own occurrence is the target (#26).
                 let text = buffer_text(&doc_cb).to_string();
-                *doc_cb.focus.borrow_mut() = Some(fold::content_hash(line_content(&text, *line)));
+                *doc_cb.focus.borrow_mut() = Some(line_focus(&text, *line));
                 apply_focus(&doc_cb);
             }
             sidebar::RowKind::Search { query } => {

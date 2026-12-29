@@ -16,9 +16,11 @@ The design contract lives in [spec.md](spec.md); the work plan in
 
 ## Status
 
-v1.1.5 fixes New from Template and out-of-range date comparisons.
-Autosave and Save As keep the previous file and the unsaved draft
-if a write fails. The full format, search, and date engine; a folding editor with the
+v1.1.7 keeps a filtered list filtered while you edit, targets the
+right project when titles repeat, and archives mixed branches
+once; v1.1.6 made trailing blank lines survive every save, kept
+external edits safe from autosave, and stopped cut from erasing
+folded content. The full format, search, and date engine; a folding editor with the
 complete fold-command cluster, structural editing (moves, Delete
 Items, Select Branch, Format As), and focus; live filtering with
 the full query language; a sidebar of projects, saved searches,

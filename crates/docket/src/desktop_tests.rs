@@ -263,3 +263,167 @@ fn save_as_retires_the_untitled_guard_and_close_proceeds() {
     }));
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Editing a matching task while a query is active keeps the
+/// unrelated rows hidden and recalculates matches; clearing the
+/// search restores the whole view (#25).
+#[test]
+#[ignore = "requires a GTK display"]
+fn editing_a_filtered_list_keeps_the_query_visibility() {
+    gtk4::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.virinvictus.Docket.FilterTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let dir = std::env::temp_dir().join(format!("docket-filter-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("list.taskpaper");
+    fs::write(
+        &path,
+        "Home:\n\t- keep @keep\n\t- other\nElse:\n\t- third\n",
+    )
+    .unwrap();
+    activate(&app, Some(&path), None);
+    let doc = DOC.with(|slot| slot.borrow().clone().unwrap());
+
+    doc.search_entry.set_text("@keep");
+    pump_until(Duration::from_millis(300), || false);
+    let hidden = |line: i32| {
+        doc.buffer
+            .iter_at_line(line)
+            .unwrap()
+            .has_tag(&doc.folds.tag)
+    };
+    assert!(!hidden(1), "the matching row must stay visible");
+    assert!(
+        hidden(2),
+        "an unrelated row must hide while the query is active"
+    );
+    assert!(hidden(3), "an unrelated project must hide");
+
+    // An ordinary edit must not wipe the query visibility. The edit
+    // keeps the @keep tag intact (inserted before it), so the match
+    // set recalculates with the row still matching.
+    let mut caret = doc.buffer.iter_at_line(1).unwrap();
+    caret.forward_chars(8);
+    doc.buffer.place_cursor(&caret);
+    doc.buffer.insert_at_cursor("more ");
+    pump_until(Duration::from_millis(300), || false);
+    assert!(hidden(2), "the edit revealed unrelated rows");
+    assert!(hidden(3), "the edit revealed unrelated projects");
+    assert!(!hidden(1), "the matching row must stay visible");
+
+    // Clearing the search restores everything.
+    doc.search_entry.set_text("");
+    pump_until(Duration::from_millis(300), || false);
+    assert!(!hidden(2) && !hidden(3));
+    doc.window.close();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Focus In on the second of two same-titled projects shows that
+/// project's subtree, survives an unrelated insertion above it, and
+/// Focus Out pops to its own parent (#26).
+#[test]
+#[ignore = "requires a GTK display"]
+fn focus_targets_the_selected_occurrence_of_a_same_titled_project() {
+    gtk4::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.virinvictus.Docket.FocusTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let dir = std::env::temp_dir().join(format!("docket-focus-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("list.taskpaper");
+    fs::write(
+        &path,
+        "A:\n\tSame:\n\t\t- first\nB:\n\tSame:\n\t\t- second\n",
+    )
+    .unwrap();
+    activate(&app, Some(&path), None);
+    let doc = DOC.with(|slot| slot.borrow().clone().unwrap());
+    let hidden = |line: i32| {
+        doc.buffer
+            .iter_at_line(line)
+            .unwrap()
+            .has_tag(&doc.folds.tag)
+    };
+
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(4).unwrap());
+    cmd_focus_in(&doc);
+    assert!(hidden(2), "the first project's child must hide");
+    assert!(!hidden(5), "the focused project's child must show");
+    assert!(hidden(0), "the unrelated top project must hide");
+
+    // An unrelated insertion above the target shifts lines; the
+    // occurrence identity keeps the same project focused.
+    doc.buffer.place_cursor(&doc.buffer.start_iter());
+    doc.buffer.insert_at_cursor("note at top\n");
+    pump_until(Duration::from_millis(300), || false);
+    // After the insertion everything moved down one: the first
+    // child sits at 3, B: at 4, the focused child at 6.
+    assert!(hidden(3), "the first project's child must stay hidden");
+    assert!(!hidden(4), "the focused project's parent must show");
+    assert!(!hidden(6), "the focused project's child must stay visible");
+
+    // Focus Out pops to the focused project's own parent.
+    cmd_focus_out(&doc);
+    assert!(!hidden(6), "B's subtree stays visible after Focus Out");
+    assert!(hidden(3), "A's branch stays hidden after Focus Out");
+    doc.window.close();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The menu action and the editor key controller route through the
+/// same focus commands: both entry points focus the same branch
+/// (#34).
+#[test]
+#[ignore = "requires a GTK display"]
+fn focus_menu_action_and_key_path_share_one_command() {
+    gtk4::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.virinvictus.Docket.FocusParityTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let dir = std::env::temp_dir().join(format!("docket-focus-parity-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("list.taskpaper");
+    fs::write(
+        &path,
+        "A:\n\tSame:\n\t\t- first\nB:\n\tSame:\n\t\t- second\n",
+    )
+    .unwrap();
+    activate(&app, Some(&path), None);
+    let doc = DOC.with(|slot| slot.borrow().clone().unwrap());
+    let hidden = |line: i32| {
+        doc.buffer
+            .iter_at_line(line)
+            .unwrap()
+            .has_tag(&doc.folds.tag)
+    };
+
+    // The keyboard path (the key controller's arm) on the second
+    // Same:.
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(4).unwrap());
+    cmd_focus_in(&doc);
+    let keyboard_focus = *doc.focus.borrow();
+    assert!(keyboard_focus.is_some());
+
+    // Reset and run the menu path for the same caret.
+    *doc.focus.borrow_mut() = None;
+    update_visibility(&doc);
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(4).unwrap());
+    app.activate_action("focus-in", None);
+    let menu_focus = *doc.focus.borrow();
+    assert_eq!(menu_focus, keyboard_focus, "entry points disagree");
+    assert!(hidden(2));
+    assert!(!hidden(5));
+    doc.window.close();
+    fs::remove_dir_all(dir).unwrap();
+}
