@@ -17,3 +17,54 @@ jobs:
     uses: VirInvictus/.github/.github/workflows/rust-gtk-ci.yml@a50c3dfd617f38910e6332d742dd5a30d658c4d0
     with:
       app-id: io.github.virinvictus.Docket
+
+  # The display-required desktop tests: the ignored lane's
+  # end-to-end assertions (save recovery, conflict handling, cut
+  # over folded text, untitled guards, focus identity, project
+  # navigation) run against a real GTK session on a headless Weston
+  # (#38). The headless gtk job above stays untouched.
+  desktop-smoke:
+    name: gtk / desktop smoke (display-required tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libgtksourceview-5-dev weston
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run the display-required tests, one process each
+        run: |
+          # Synthetic XDG dirs: the tests write config and state
+          # sidecars, and the runner's real home must stay untouched.
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          export XDG_DATA_HOME="$(mktemp -d)"
+          export XDG_STATE_HOME="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=docket-ci --idle-time=0 &
+          sleep 3
+          export WAYLAND_DISPLAY=docket-ci
+          # gtk4::init owns the process's default main context, so
+          # every ignored test needs its own cargo test invocation;
+          # the names come from the test list, never hardcoded.
+          names=$(cargo test -p docket --bin docket -- --ignored --list | sed -n 's/: test$//p')
+          test -n "$names"
+          status=0
+          for n in $names; do
+            echo "::group::$n"
+            # --exact: name filters are substrings, and one process
+            # running two gtk4::init tests would break the lane.
+            cargo test -p docket --bin docket -- --ignored --exact "$n" || status=1
+            echo "::endgroup::"
+          done
+          exit $status

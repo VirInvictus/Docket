@@ -427,3 +427,111 @@ fn focus_menu_action_and_key_path_share_one_command() {
     doc.window.close();
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// The retired layout probe is inert: launching with its old
+/// variable set neither prints, closes, nor exits the window (#35).
+#[test]
+#[ignore = "requires a GTK display"]
+fn the_retired_layout_variable_is_inert() {
+    // Single-threaded at this point (GTK not yet up), so mutating
+    // the process environment is sound.
+    unsafe { std::env::set_var("DOCKET_DEBUG_LAYOUT", "1") };
+    gtk4::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.virinvictus.Docket.LayoutProbeTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let dir = std::env::temp_dir().join(format!("docket-layout-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("list.taskpaper");
+    fs::write(&path, "Home:\n\t- one\n\t- two\n").unwrap();
+    activate(&app, Some(&path), None);
+    let doc = DOC.with(|slot| slot.borrow().clone().unwrap());
+    unsafe { std::env::remove_var("DOCKET_DEBUG_LAYOUT") };
+
+    // The old probe force-closed after 2.5s; the window outlives it.
+    pump_until(Duration::from_millis(3500), || false);
+    assert!(doc.window.is_visible());
+    // The row-count helper the probe used now serves the test lane.
+    assert!(doc.sidebar.row_count() > 0);
+    doc.window.close();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Next and previous project visit distinct visible headers in
+/// document order, skip folded and filtered-away headers, and stay
+/// put at the ends; the file bytes never change (#33).
+#[test]
+#[ignore = "requires a GTK display"]
+fn project_navigation_visits_visible_headers_in_order() {
+    gtk4::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.virinvictus.Docket.JumpTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let dir = std::env::temp_dir().join(format!("docket-jump-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("list.taskpaper");
+    let original = "One:\n\t- a\n\tFolded:\n\t\t- hidden\nTwo:\n\t- b @twotag\nThree:\n\t- c\nHidden:\n\t- d\n";
+    fs::write(&path, original).unwrap();
+    activate(&app, Some(&path), None);
+    let doc = DOC.with(|slot| slot.borrow().clone().unwrap());
+    let caret_line = || {
+        let mark = doc.buffer.get_insert();
+        doc.buffer.iter_at_mark(&mark).line()
+    };
+
+    // Folding One: hides its whole subtree, the nested Folded:
+    // header included, so a forward jump from One: skips straight
+    // to Two:.
+    doc.folds.fold_lines(&[fold::content_hash("One:")]);
+    update_visibility(&doc);
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(0).unwrap());
+    cmd_jump_project(&doc, true);
+    assert_eq!(
+        caret_line(),
+        4,
+        "forward jump must skip the folded-away header"
+    );
+    cmd_jump_project(&doc, true);
+    assert_eq!(caret_line(), 6, "second forward jump reaches Three:");
+    // Backward from Three: lands on Two: again.
+    cmd_jump_project(&doc, false);
+    assert_eq!(caret_line(), 4);
+    doc.folds.unfold_lines(&[fold::content_hash("One:")]);
+    update_visibility(&doc);
+
+    // Under a filter that only Two's row matches, Three: and
+    // Hidden: hide, so forward from Two: is a no-op at the end of
+    // the visible list.
+    doc.search_entry.set_text("@twotag");
+    pump_until(Duration::from_millis(300), || false);
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(4).unwrap());
+    cmd_jump_project(&doc, true);
+    assert_eq!(caret_line(), 4, "the end of the visible list is a no-op");
+    // Clearing the filter reveals Hidden: (line 8): forward from
+    // Two: walks Three: then Hidden:, and the end stays put.
+    doc.search_entry.set_text("");
+    pump_until(Duration::from_millis(300), || false);
+    doc.buffer
+        .place_cursor(&doc.buffer.iter_at_line(4).unwrap());
+    cmd_jump_project(&doc, true);
+    assert_eq!(caret_line(), 6);
+    cmd_jump_project(&doc, true);
+    assert_eq!(caret_line(), 8);
+    cmd_jump_project(&doc, true);
+    assert_eq!(caret_line(), 8, "the document end is a no-op");
+    // Backward from the end: previous project is Three:, then Two:.
+    cmd_jump_project(&doc, false);
+    assert_eq!(caret_line(), 6);
+    cmd_jump_project(&doc, false);
+    assert_eq!(caret_line(), 4);
+    // The file bytes never changed.
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    doc.window.close();
+    fs::remove_dir_all(dir).unwrap();
+}

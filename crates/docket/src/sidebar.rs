@@ -193,6 +193,10 @@ impl Sidebar {
         &self.list
     }
 
+    /// The listed row count: the desktop test lane's layout
+    /// assertion (the retired layout probe was its last production
+    /// consumer).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn row_count(&self) -> usize {
         let mut n = 0;
         let mut iter = self.list.first_child();

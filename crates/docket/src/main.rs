@@ -339,33 +339,6 @@ fn activate(app: &Application, initial: Option<&Path>, template: Option<&str>) {
     // click, even though typed characters still reach the buffer
     // through the input method.
     doc.view.grab_focus();
-
-    // DOCKET_DEBUG_LAYOUT=1: print the layout facts after allocation
-    // and exit. Verification without pixel capture.
-    if std::env::var_os("DOCKET_DEBUG_LAYOUT").is_some() {
-        let d = doc.clone();
-        let win = window.clone();
-        glib::timeout_add_local(std::time::Duration::from_millis(2500), move || {
-            let pane = d
-                .window
-                .child()
-                .and_downcast::<gtk4::Paned>()
-                .expect("pane child");
-            #[allow(deprecated)]
-            let sidebar_w = pane.end_child().map(|w| w.allocated_width());
-            #[allow(deprecated)]
-            let editor_w = pane.start_child().map(|w| w.allocated_width());
-            let rows = d.sidebar.row_count();
-            let searchbar_visible = doc.search_bar.is_search_mode();
-            let entries = doc.search_entry.text().to_string();
-            eprintln!(
-                "[layout] pane={:?} editor_w={editor_w:?} sidebar_w={sidebar_w:?} rows={rows} searchbar={searchbar_visible} entry={entries:?}",
-                pane.position()
-            );
-            win.close();
-            glib::ControlFlow::Break
-        });
-    }
 }
 
 /// Fold plumbing: on every buffer change, re-derive which lines are
@@ -1065,6 +1038,37 @@ fn cmd_go_home(doc: &Rc<Doc>) {
     update_visibility(doc);
 }
 
+/// Jump to the next (or previous) visible project header from the
+/// caret: visible means not hidden by a fold or the active view
+/// state, so filtered and folded-away headers are skipped. Document
+/// order decides; both ends are no-ops. View-only: the search,
+/// folds, and the file bytes never change (#33).
+fn cmd_jump_project(doc: &Rc<Doc>, forward: bool) {
+    let caret = doc.buffer.cursor_position().max(0) as usize;
+    let from = current_line(doc, caret) as i32;
+    let text = buffer_text(doc).to_string();
+    let total = text.split('\n').count() as i32;
+    let step = if forward { 1 } else { -1 };
+    let mut line = from + step;
+    while line >= 0 && line < total {
+        let content = line_content(&text, line as usize);
+        if !content.is_empty()
+            && docket_core::classify::kind(content) == docket_core::ItemKind::Project
+            && doc
+                .buffer
+                .iter_at_line(line)
+                .is_some_and(|i| !i.has_tag(&doc.folds.tag))
+        {
+            doc.buffer
+                .place_cursor(&doc.buffer.iter_at_line(line).unwrap());
+            doc.view
+                .scroll_to_mark(&doc.buffer.get_insert(), 0.0, false, 0.0, 0.0);
+            return;
+        }
+        line += step;
+    }
+}
+
 /// The depth of the next visible line after the caret's line, per
 /// the reference depth formula (None when the caret's line is last).
 fn anchor_depth(doc: &Rc<Doc>, caret: usize) -> Option<i64> {
@@ -1684,6 +1688,24 @@ fn wire_actions(app: &Application, window: &ApplicationWindow, doc: &Rc<Doc>) {
     app.add_action(&go_home);
     app.set_accels_for_action("app.go-home", &["<Control><Shift>h"]);
 
+    let next_project = gio::SimpleAction::new("next-project", None);
+    next_project.connect_activate(glib::clone!(
+        #[strong]
+        doc,
+        move |_, _| cmd_jump_project(&doc, true)
+    ));
+    app.add_action(&next_project);
+    app.set_accels_for_action("app.next-project", &["<Control>Down"]);
+
+    let previous_project = gio::SimpleAction::new("previous-project", None);
+    previous_project.connect_activate(glib::clone!(
+        #[strong]
+        doc,
+        move |_, _| cmd_jump_project(&doc, false)
+    ));
+    app.add_action(&previous_project);
+    app.set_accels_for_action("app.previous-project", &["<Control>Up"]);
+
     for (name, cmd, accel) in [
         ("expand-items", FoldCmd::ExpandItems, "<Control>0"),
         (
@@ -2116,6 +2138,8 @@ fn build_menu() -> gio::Menu {
     menu.append_section(Some("Item"), &item);
 
     let outline = gio::Menu::new();
+    outline.append(Some("Next project"), Some("app.next-project"));
+    outline.append(Some("Previous project"), Some("app.previous-project"));
     outline.append(Some("Focus in"), Some("app.focus-in"));
     outline.append(Some("Focus out"), Some("app.focus-out"));
     outline.append(Some("Go home"), Some("app.go-home"));

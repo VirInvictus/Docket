@@ -124,11 +124,15 @@ stays empty. No feature may write derived state
 ### View state
 
 Fold, focus, hoist, filter, and sidebar state are view state. It is
-never written into the document. Docket persists it as a sidecar
-under `~/.local/state/docket/`, keyed by document content hash:
-state survives restarts and the rename of unchanged content, never
-travels with the file when it is copied or synced, and resets when
-the content changes.
+never written into the document. What Docket persists today is the
+fold state: the folded-header set rides a sidecar under
+`~/.local/state/docket/`, keyed by document content hash, so folds
+survive restarts and the rename of unchanged content, never travel
+with the file when it is copied or synced, and reset when the
+content changes. The other view controls (filter, focus, hoist,
+sidebar) are session state: a fresh window starts without them.
+Any future persistence for those gets its own scope, sidecar
+schema, and migration design.
 
 ### Query language
 
