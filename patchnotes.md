@@ -2,6 +2,26 @@
 
 Newest first.
 
+## v1.1.6 (2026-12-28)
+
+- Trailing blank items survive every round trip. A final newline
+  loads as one trailing blank item and serializes back as that
+  newline, so a document no longer loses one blank line per
+  load-and-save pass. The reference libraries' own rule; the
+  spec's no-trailing-newline sentence now carries this one
+  exception (#21).
+- Autosave never replaces external edits queued for reload. If the
+  file on disk no longer holds the bytes the draft is based on,
+  the save stops, the draft stays in the editor, and the retry
+  flow directs to Save As (#22).
+- Cut removes only the visible ranges. Hidden descendants stay in
+  the document, the clipboard always agrees with what was removed,
+  and a multi-range cut is one undo unit (#23).
+- Closing or opening over an edited untitled list asks first. The
+  guard covers new lists and template windows until the first
+  successful Save As names the file; untouched windows close
+  without a prompt (#24).
+
 ## v1.1.5 (2026-12-02)
 
 - New from Template opens the chosen template in an untitled window.

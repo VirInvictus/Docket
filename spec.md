@@ -114,7 +114,11 @@ the tag being absent.
 lossless and idempotent: the first pass normalizes line endings
 (CRLF and CR become LF), space indentation, and blank-line
 indentation; every subsequent pass reproduces the bytes exactly.
-Files carry no trailing newline. No feature may write derived state
+A document whose last item has content carries no trailing newline;
+a final newline on load is one trailing blank item, and a trailing
+blank item serializes as that final newline (the reference
+libraries' rule, byte-stable across passes). The empty document
+stays empty. No feature may write derived state
 (fold state, computed dates, counts) into the file.
 
 ### View state

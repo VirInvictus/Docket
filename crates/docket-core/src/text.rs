@@ -1,22 +1,29 @@
 //! Text load and serialize: the only place normalizations happen.
 //!
-//! On load: CRLF and CR become LF; the trailing newline is not a
-//! line; multi-line space indentation converts to tabs (the smallest
-//! common leading-space run becomes the tab width, leftover leading
-//! spaces are dropped); blank lines become empty note items adopting
-//! the next non-empty line's depth (trailing blanks sit at top
-//! level). Serialization writes depth tabs plus the body per item,
-//! newline-joined, with no trailing newline. After the first load,
-//! every load/serialize cycle is byte-exact.
+//! On load: CRLF and CR become LF; every newline-separated segment is
+//! an item, and a final newline encodes one trailing blank item ("a\n"
+//! loads as "a" plus that blank and serializes back byte-exactly;
+//! only the empty document loads empty); multi-line space indentation
+//! converts to tabs (the smallest common leading-space run becomes the
+//! tab width, leftover leading spaces are dropped); blank lines become
+//! empty note items adopting the next non-empty line's depth (trailing
+//! blanks sit at top level). Serialization writes depth tabs plus the
+//! body per item, newline-joined: a document whose last item has
+//! content carries no trailing newline, a trailing blank item is that
+//! newline. After the first load, every load/serialize cycle is
+//! byte-exact.
 
 use crate::document::Document;
 use crate::item::Item;
 
 pub fn load(text: &str) -> Document {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    // A final "" split segment is a trailing blank item, not a line
+    // terminator: dropping it was losing one blank per round trip
+    // (#21). The empty document is the one input with no segments.
     let mut lines: Vec<String> = normalized.split('\n').map(str::to_owned).collect();
-    if lines.last().is_some_and(String::is_empty) {
-        lines.pop();
+    if normalized.is_empty() {
+        lines.clear();
     }
     normalize_space_indent(&mut lines);
 
@@ -75,7 +82,10 @@ pub fn serialize(doc: &Document) -> String {
 /// The smallest common leading-space run becomes the tab width; a
 /// run of that width becomes one tab and the leftover spaces drop.
 fn normalize_space_indent(lines: &mut [String]) {
-    if lines.len() < 2 {
+    // A document with one content line stays untouched: its leading
+    // spaces are the note's text, not indentation. A trailing blank
+    // item does not make it multi-line.
+    if lines.iter().filter(|l| !l.trim().is_empty()).count() < 2 {
         return;
     }
     let width = lines
@@ -106,18 +116,33 @@ mod tests {
     #[test]
     fn line_endings_normalize() {
         let doc = load("a:\r\n\t- b\rc\n");
-        assert_eq!(doc.items.len(), 3);
-        assert_eq!(serialize(&doc), "a:\n\t- b\nc");
+        assert_eq!(doc.items.len(), 4);
+        assert_eq!(doc.items[3].kind(), ItemKind::Note);
+        assert_eq!(doc.items[3].body, "");
+        assert_eq!(serialize(&doc), "a:\n\t- b\nc\n");
     }
 
     #[test]
-    fn trailing_newline_is_not_a_line_but_a_blank_line_is() {
+    fn a_final_newline_is_one_trailing_blank_item() {
         assert_eq!(load("a").items.len(), 1);
-        assert_eq!(load("a\n").items.len(), 1);
+        assert_eq!(load("a\n").items.len(), 2);
         let doc = load("a\n\n");
-        assert_eq!(doc.items.len(), 2);
+        assert_eq!(doc.items.len(), 3);
         assert_eq!(doc.items[1].kind(), ItemKind::Note);
         assert_eq!(doc.items[1].body, "");
+        assert_eq!(doc.items[2].kind(), ItemKind::Note);
+    }
+
+    #[test]
+    fn trailing_blank_items_round_trip_byte_stably() {
+        // Zero, one, and two trailing blank items: every pass
+        // reproduces the same bytes (#21).
+        for src in ["a", "a\n", "a\n\n"] {
+            let first = serialize(&load(src));
+            assert_eq!(first, src, "{src:?} changed on the first pass");
+            let second = serialize(&Document::load(&first));
+            assert_eq!(second, first, "{src:?} changed on the second pass");
+        }
     }
 
     #[test]
@@ -140,9 +165,10 @@ mod tests {
     #[test]
     fn trailing_blanks_sit_at_top_level() {
         let doc = load("a:\n\t- b\n\n\n");
-        assert_eq!(doc.items.len(), 4);
+        assert_eq!(doc.items.len(), 5);
         assert_eq!(doc.items[2].depth, 0);
         assert_eq!(doc.items[3].depth, 0);
+        assert_eq!(doc.items[4].depth, 0);
     }
 
     #[test]
@@ -150,7 +176,7 @@ mod tests {
         let doc = load("Root:\n    - one\n        - nested\nNote\n");
         assert_eq!(doc.items[1].depth, 1);
         assert_eq!(doc.items[2].depth, 2);
-        assert_eq!(serialize(&doc), "Root:\n\t- one\n\t\t- nested\nNote");
+        assert_eq!(serialize(&doc), "Root:\n\t- one\n\t\t- nested\nNote\n");
     }
 
     #[test]
@@ -174,6 +200,12 @@ mod tests {
     fn single_line_documents_are_untouched() {
         let src = "  just a note with leading spaces";
         assert_eq!(serialize(&load(src)), src);
+        // A trailing blank item does not turn one content line into
+        // a multi-line document: its leading spaces stay text.
+        let src = "  a note\n";
+        let once = serialize(&load(src));
+        assert_eq!(once, src);
+        assert_eq!(serialize(&Document::load(&once)), once);
     }
 
     #[test]
@@ -187,7 +219,8 @@ mod tests {
         let doc = load(src);
         assert_eq!(doc.items[2].depth, 3);
         assert_eq!(doc.parent_of(2), Some(1));
-        assert_eq!(serialize(&doc), "A:\n\t- child\n\t\t\t- deep");
+        // Byte-exact, trailing blank item and all.
+        assert_eq!(serialize(&doc), src);
     }
 
     use crate::document::Document;

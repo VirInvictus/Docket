@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn set_operations() {
-        let d = doc("P:\n\t- a @today\n\t- b @due(2026-10-31)\n\t- c @done\n");
+        let d = doc("P:\n\t- a @today\n\t- b @due(2026-10-31)\n\t- c @done");
         assert_eq!(run("@today union @due", &d), vec![1, 2]);
         assert_eq!(run("* except task", &d), vec![0]);
         assert_eq!(run("@today intersect @due", &d), Vec::<usize>::new());
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn count_relative_to_the_item() {
-        let d = doc("P:\n\t- only child\nQ:\n\t- a\n\t- b\n");
+        let d = doc("P:\n\t- only child\nQ:\n\t- a\n\t- b");
         assert_eq!(run("count(.*) = 1", &d), vec![0]);
         assert_eq!(run("count(*) = 0", &d), vec![1, 3, 4]);
     }
@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn exotic_axes() {
-        let d = doc("A:\n\t- one\n\t- two\nB:\n\t- three\nC:\n");
+        let d = doc("A:\n\t- one\n\t- two\nB:\n\t- three\nC:");
         // items: 0 A, 1 one, 2 two, 3 B, 4 three, 5 C
         assert_eq!(run("two/ancestor::*", &d), vec![0]);
         assert_eq!(run("two/ancestor-or-self::*", &d), vec![0, 2]);
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn scope_anchors_relative_paths_at_the_focus() {
-        let d = doc("A:\n\t- a @x\nB:\n\t- b @x\n");
+        let d = doc("A:\n\t- a @x\nB:\n\t- b @x");
         // Unscoped: both @x items.
         assert_eq!(run("@x", &d), vec![1, 3]);
         // Scoped at A: the universe is A's subtree including the
@@ -763,14 +763,14 @@ mod tests {
     #[test]
     fn top_level_items_are_siblings_under_the_document_root() {
         // items: 0 Zed, 1 one, 2 Yak, 3 two, 4 plain note
-        let d = doc("Zed:\n\t- one\nYak:\n\t- two\n- plain note\n");
+        let d = doc("Zed:\n\t- one\nYak:\n\t- two\n- plain note");
         assert_eq!(run("Zed/following-sibling::*", &d), vec![2, 4]);
         assert_eq!(run("Yak/preceding-sibling::*", &d), vec![0]);
         assert_eq!(run("Zed/preceding-sibling::*", &d), Vec::<usize>::new());
         assert_eq!(run("plain/following-sibling::*", &d), Vec::<usize>::new());
         // A document opening indented: its first item has no parent
         // and is not a root child, so it has no siblings at all.
-        let d = doc("\t- a\n- b\n");
+        let d = doc("\t- a\n- b");
         assert_eq!(run("task/following-sibling::*", &d), Vec::<usize>::new());
     }
 
