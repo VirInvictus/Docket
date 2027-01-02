@@ -5,7 +5,9 @@ the TaskPaper file format: projects end with a colon, tasks start
 with a dash, notes are everything else, and `@tags` mark things up.
 Your files stay plain text that any editor can open; Docket makes
 them look, fold, and filter like an outliner without ever taking the
-text away from you.
+text away from you. Fold and focus projects, organize with structural editing,
+filter with date-aware searches, and return to saved searches without
+changing the file format.
 
 <p align="center">
   <img src="data/screenshots/docket-dark.png" alt="Docket: the start page with a working checklist, live searches, tags, and the sidebar" width="880">
